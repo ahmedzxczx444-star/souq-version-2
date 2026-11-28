@@ -161,6 +161,13 @@ abstract class MediaPicker {
 class DeviceMediaPicker implements MediaPicker {
   final _picker = ImagePicker();
 
+  // Photos are resized and re-encoded by the picker itself (native code,
+  // EXIF orientation applied): at most 2048 px on the long side, JPEG quality
+  // 85. A phone photo of 4-12 MB usually comes out well under the server's
+  // 5 MB limit, with no visible loss in a listing.
+  static const photoMaxSide = 2048.0;
+  static const photoQuality = 85;
+
   Future<PickedMedia> _toMedia(XFile file) async =>
       PickedMedia(path: file.path, name: file.name, sizeBytes: await file.length());
 
@@ -168,10 +175,20 @@ class DeviceMediaPicker implements MediaPicker {
   Future<List<PickedMedia>> pickPhotos({required int limit}) async {
     if (limit <= 0) return const [];
     if (limit == 1) {
-      final one = await _picker.pickImage(source: ImageSource.gallery);
+      final one = await _picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: photoMaxSide,
+        maxHeight: photoMaxSide,
+        imageQuality: photoQuality,
+      );
       return one == null ? const [] : [await _toMedia(one)];
     }
-    final many = await _picker.pickMultiImage(limit: limit);
+    final many = await _picker.pickMultiImage(
+      limit: limit,
+      maxWidth: photoMaxSide,
+      maxHeight: photoMaxSide,
+      imageQuality: photoQuality,
+    );
     return [for (final f in many.take(limit)) await _toMedia(f)];
   }
 

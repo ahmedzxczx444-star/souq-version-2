@@ -103,15 +103,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onCarClick, onDealerClic
             </button>
           </div>
 
-          <div className="w-full flex gap-3 items-center">
-            <div className="flex-1 bg-white/95 backdrop-blur-md rounded-full p-1.5 flex items-center shadow-[0_20px_50px_rgba(0,0,0,0.3)] border border-white/20">
+          <div className="w-full flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+            <div className="flex-1 min-w-0 bg-white/95 backdrop-blur-md rounded-full p-1.5 flex items-center shadow-[0_20px_50px_rgba(0,0,0,0.3)] border border-white/20">
               <button 
                 onClick={handleSearch}
                 className="bg-[#064e3b] hover:bg-[#065f46] text-white px-6 py-3.5 rounded-full font-bold text-sm transition-all active:scale-95 shadow-lg"
               >
                 {t.search}
               </button>
-              <div className="flex-1 flex items-center px-4 gap-3">
+              <div className="flex-1 min-w-0 flex items-center px-4 gap-3">
                 <input
                   type="text"
                   placeholder={t.searchPlaceholder}
@@ -125,7 +125,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onCarClick, onDealerClic
             </div>
             <button 
               onClick={onSmartAIClick}
-              className="h-14 px-4 bg-emerald-500 rounded-2xl flex items-center gap-2 shadow-lg shadow-emerald-500/20 text-white active:scale-95 transition-all"
+              className="h-14 px-4 bg-emerald-500 rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 text-white active:scale-95 transition-all"
             >
               <Sparkles size={20} />
               <span className="font-bold text-sm whitespace-nowrap">أسواق السيارات الذكي</span>

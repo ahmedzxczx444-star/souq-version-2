@@ -53,10 +53,15 @@ function cleanupExpired(email: string, purpose: OtpPurpose) {
     .run(email, purpose, new Date().toISOString());
 }
 
+// otp_send_log.created_at is SQLite's CURRENT_TIMESTAMP ("YYYY-MM-DD HH:MM:SS",
+// UTC), so the window is computed by SQLite in that same format. Comparing it
+// with a JavaScript ISO string ("...T...Z") counted nothing, because a space
+// sorts before "T". A row whose time cannot be read counts as recent.
+const RECENT = "(datetime(created_at) IS NULL OR datetime(created_at) > datetime('now', '-1 hour'))";
+
 function countRecentSends(email: string, ip: string): { emailCount: number; ipCount: number } {
-  const since = new Date(Date.now() - HOUR_MS).toISOString();
-  const emailCount = (db.prepare("SELECT COUNT(*) as c FROM otp_send_log WHERE email = ? AND created_at > ?").get(email, since) as any).c;
-  const ipCount = (db.prepare("SELECT COUNT(*) as c FROM otp_send_log WHERE ip = ? AND created_at > ?").get(ip, since) as any).c;
+  const emailCount = (db.prepare(`SELECT COUNT(*) as c FROM otp_send_log WHERE email = ? AND ${RECENT}`).get(email) as any).c;
+  const ipCount = (db.prepare(`SELECT COUNT(*) as c FROM otp_send_log WHERE ip = ? AND ${RECENT}`).get(ip) as any).c;
   return { emailCount, ipCount };
 }
 
@@ -66,13 +71,8 @@ export interface SendOtpResult {
   cooldownSeconds?: number;
 }
 
-/**
- * Generates, hashes, stores, and emails a fresh OTP for the given email + purpose.
- * Used for both the initial send and every resend — there is only one send path.
- */
-export async function sendOtp(email: string, purpose: OtpPurpose, ip: string, name?: string): Promise<SendOtpResult> {
-  cleanupExpired(email, purpose);
-
+/** Why a code may not be sent right now, or null. Reads only. */
+function sendRefusal(email: string, purpose: OtpPurpose, ip: string): SendOtpResult | null {
   const { emailCount, ipCount } = countRecentSends(email, ip);
   if (emailCount >= MAX_SENDS_PER_HOUR) {
     return { success: false, error: "Too many verification codes requested for this email. Please try again later." };
@@ -80,10 +80,11 @@ export async function sendOtp(email: string, purpose: OtpPurpose, ip: string, na
   if (ipCount >= MAX_SENDS_PER_HOUR) {
     return { success: false, error: "Too many verification codes requested from this network. Please try again later." };
   }
-
-  const existing = db.prepare("SELECT * FROM otp_codes WHERE email = ? AND purpose = ?").get(email, purpose) as any;
+  const existing = db.prepare("SELECT last_sent_at FROM otp_codes WHERE email = ? AND purpose = ?").get(email, purpose) as any;
   if (existing) {
-    const elapsed = Date.now() - new Date(existing.last_sent_at).getTime();
+    const sentAt = new Date(existing.last_sent_at).getTime();
+    // An unreadable time is treated as "just sent".
+    const elapsed = Number.isFinite(sentAt) ? Date.now() - sentAt : 0;
     if (elapsed < RESEND_COOLDOWN_MS) {
       return {
         success: false,
@@ -92,26 +93,48 @@ export async function sendOtp(email: string, purpose: OtpPurpose, ip: string, na
       };
     }
   }
+  return null;
+}
+
+/**
+ * Generates, hashes, stores, and emails a fresh OTP for the given email + purpose.
+ * Used for both the initial send and every resend — there is only one send path.
+ * The limits are checked, and the send recorded, in one synchronous
+ * transaction, so concurrent requests cannot all pass the check. A send that
+ * the email provider then fails still counts: retrying cannot hammer it.
+ */
+export async function sendOtp(email: string, purpose: OtpPurpose, ip: string, name?: string): Promise<SendOtpResult> {
+  cleanupExpired(email, purpose);
+
+  // Cheap early refusal, before any hashing work.
+  const early = sendRefusal(email, purpose, ip);
+  if (early) return early;
 
   const otp = generateOtp();
   const otpHash = await bcrypt.hash(otp, 10);
   const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS).toISOString();
   const now = new Date().toISOString();
 
-  if (existing) {
-    db.prepare(`
-      UPDATE otp_codes
-      SET otp_hash = ?, otp_expires_at = ?, otp_attempts = 0, otp_resend_count = otp_resend_count + 1, last_sent_at = ?
-      WHERE id = ?
-    `).run(otpHash, expiresAt, now, existing.id);
-  } else {
-    db.prepare(`
-      INSERT INTO otp_codes (email, purpose, otp_hash, otp_expires_at, otp_attempts, otp_resend_count, last_sent_at)
-      VALUES (?, ?, ?, ?, 0, 0, ?)
-    `).run(email, purpose, otpHash, expiresAt, now);
-  }
-
-  db.prepare("INSERT INTO otp_send_log (email, ip, purpose) VALUES (?, ?, ?)").run(email, ip, purpose);
+  const refusal = db.transaction((): SendOtpResult | null => {
+    const late = sendRefusal(email, purpose, ip);
+    if (late) return late;
+    const existing = db.prepare("SELECT id FROM otp_codes WHERE email = ? AND purpose = ?").get(email, purpose) as any;
+    if (existing) {
+      db.prepare(`
+        UPDATE otp_codes
+        SET otp_hash = ?, otp_expires_at = ?, otp_attempts = 0, otp_resend_count = otp_resend_count + 1, last_sent_at = ?
+        WHERE id = ?
+      `).run(otpHash, expiresAt, now, existing.id);
+    } else {
+      db.prepare(`
+        INSERT INTO otp_codes (email, purpose, otp_hash, otp_expires_at, otp_attempts, otp_resend_count, last_sent_at)
+        VALUES (?, ?, ?, ?, 0, 0, ?)
+      `).run(email, purpose, otpHash, expiresAt, now);
+    }
+    db.prepare("INSERT INTO otp_send_log (email, ip, purpose) VALUES (?, ?, ?)").run(email, ip, purpose);
+    return null;
+  })();
+  if (refusal) return refusal;
 
   try {
     await sendOtpEmail(email, otp, name);

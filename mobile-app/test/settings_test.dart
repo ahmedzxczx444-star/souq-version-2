@@ -4,10 +4,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile_app/core/network/api_endpoints.dart';
 import 'package:mobile_app/core/network/api_exception.dart';
+import 'package:mobile_app/core/storage/token_storage.dart';
 import 'package:mobile_app/features/auth/data/auth_repository.dart';
 import 'package:mobile_app/features/profile/presentation/legal_screens.dart';
 import 'package:mobile_app/features/profile/presentation/privacy_policy_text.dart';
@@ -22,9 +24,10 @@ class FakeAuthRepository implements AuthRepository {
   String correctPassword = 'right-password';
 
   @override
-  Future<void> changePassword({required String currentPassword, required String newPassword}) async {
+  Future<String?> changePassword({required String currentPassword, required String newPassword}) async {
     if (currentPassword != correctPassword) throw ApiException('كلمة المرور الحالية غير صحيحة', statusCode: 400);
     calls.add('change:$newPassword');
+    return 'token-after-change';
   }
 
   @override
@@ -40,6 +43,15 @@ class FakeAuthRepository implements AuthRepository {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// Records the token the screen stores (the real one needs a device keystore).
+class RecordingTokenStorage extends TokenStorage {
+  RecordingTokenStorage() : super(const FlutterSecureStorage());
+  final saved = <String>[];
+
+  @override
+  Future<void> saveToken(String token) async => saved.add(token);
+}
+
 class FakeAuthNotifier extends AuthNotifier {
   FakeAuthNotifier(this._user);
 
@@ -53,6 +65,8 @@ class FakeAuthNotifier extends AuthNotifier {
 }
 
 const buyer = User(id: 7, email: 'buyer@example.com', name: 'Buyer', role: 'user');
+
+final tokens = RecordingTokenStorage();
 
 Future<FakeAuthRepository> pumpSettings(WidgetTester tester, {User? user = buyer}) async {
   SharedPreferences.setMockInitialValues({});
@@ -74,6 +88,7 @@ Future<FakeAuthRepository> pumpSettings(WidgetTester tester, {User? user = buyer
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
         authRepositoryProvider.overrideWithValue(repo),
+        tokenStorageProvider.overrideWithValue(tokens),
         authProvider.overrideWith(() => FakeAuthNotifier(user)),
       ],
       child: MaterialApp.router(routerConfig: router),
@@ -88,6 +103,7 @@ void main() {
     expect(ApiEndpoints.changePassword, '/api/auth/change-password');
     expect(ApiEndpoints.logoutAll, '/api/auth/logout-all');
     expect(ApiEndpoints.deleteAccount, '/api/auth/delete-account');
+    expect(ApiEndpoints.refresh, '/api/auth/refresh');
   });
 
   test('legal pages match the website: 7 terms sections, the same bilingual privacy policy', () {
@@ -158,6 +174,7 @@ void main() {
     await tester.tap(find.byKey(const Key('change-password-submit')));
     await tester.pumpAndSettle();
     expect(repo.calls, ['change:newpass1']);
+    expect(tokens.saved.last, 'token-after-change', reason: 'the new session token replaces the revoked one');
     expect(find.byKey(const Key('current-password')), findsNothing, reason: 'dialog closed');
   });
 

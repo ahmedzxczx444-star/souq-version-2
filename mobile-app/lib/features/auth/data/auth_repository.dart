@@ -99,11 +99,25 @@ class AuthRepository {
         'password': password,
       });
 
-  Future<void> changePassword({required String currentPassword, required String newPassword}) =>
-      _client.post(ApiEndpoints.changePassword, data: {
-        'currentPassword': currentPassword,
-        'newPassword': newPassword,
-      });
+  /// Returns the new session token: the change signs out every other device
+  /// and invalidates the token this device used for the call.
+  Future<String?> changePassword({required String currentPassword, required String newPassword}) async {
+    final res = await _client.post(ApiEndpoints.changePassword, data: {
+      'currentPassword': currentPassword,
+      'newPassword': newPassword,
+    });
+    final data = res.data;
+    return data is Map && data['token'] is String ? data['token'] as String : null;
+  }
+
+  /// Swaps the stored, still-valid token for a fresh one (7-day tokens,
+  /// renewed when the app starts). A 401 here means the server ended the
+  /// session; ApiClient's interceptor then signs the user out.
+  Future<String?> refreshToken() async {
+    final res = await _client.post(ApiEndpoints.refresh);
+    final data = res.data;
+    return data is Map && data['token'] is String ? data['token'] as String : null;
+  }
 
   /// Ends every session, including the one making the call.
   Future<void> logoutAll() => _client.post(ApiEndpoints.logoutAll);

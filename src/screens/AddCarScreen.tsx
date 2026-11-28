@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { ChevronLeft, Camera, Video, Loader2, Car as CarIcon } from "lucide-react";
 import { api } from "../services/api";
+import { uploadImages } from "../services/imageUpload";
 import { subscriptionsEnabled } from "../constants/config";
 import { Car, User } from "../types";
 
@@ -66,23 +67,25 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
     }
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Photos are uploaded as soon as they are picked; the listing stores their paths.
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files) return;
 
     const remainingSlots = 10 - images.length;
-    const filesToProcess = Array.from(files).slice(0, remainingSlots);
+    const filesToProcess = Array.from(files as FileList).slice(0, remainingSlots);
+    e.target.value = "";
+    if (filesToProcess.length === 0) return;
 
-    filesToProcess.forEach((file: File) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setImages(prev => {
-          if (prev.length >= 10) return prev;
-          return [...prev, reader.result as string];
-        });
-      };
-      reader.readAsDataURL(file);
-    });
+    setLoading(true);
+    try {
+      const uploaded = await uploadImages(filesToProcess);
+      setImages(prev => [...prev, ...uploaded].slice(0, 10));
+    } catch (error: any) {
+      alert(error.message || "فشل رفع الصور. يرجى المحاولة مرة أخرى.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const removeImage = (index: number) => {

@@ -14,6 +14,7 @@ import {
   isolatedEnv,
   login,
   makeTempDir,
+  placedImage,
   spawnServer,
   startTestServer,
   TestServer,
@@ -341,7 +342,7 @@ describe("admin listing moderation", () => {
     const session = await login(server, dealer.email, dealer.password);
     const created = await api(server, "POST", "/api/cars", {
       token: session.json.token,
-      body: { make: "Status", model: "Check", year: 2024, price: 5, status: "hidden", images: ["https://example.invalid/x.jpg"] },
+      body: { make: "Status", model: "Check", year: 2024, price: 5, status: "hidden", images: [placedImage(server)] },
     });
     assert.equal(created.status, 200);
     const stored = withDb(server, (db) => (db.prepare("SELECT status s FROM cars WHERE id = ?").get(created.json.id) as any).s);

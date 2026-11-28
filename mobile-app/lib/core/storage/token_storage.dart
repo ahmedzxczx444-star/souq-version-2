@@ -4,10 +4,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../shared/models/user.dart';
 
-/// JWT + user persistence. The backend hands out a bearer token with no
-/// refresh mechanism (server.ts signs it with a 1h expiry and there is no
-/// refresh endpoint) — callers must treat a 401 as "log in again", not as
-/// something to silently retry.
+/// JWT + user persistence. The backend signs 7-day bearer tokens and the
+/// app renews its token on every start (POST /api/auth/refresh); a 401 still
+/// means "log in again", never something to retry silently.
 class TokenStorage {
   TokenStorage(this._storage);
 
@@ -32,6 +31,10 @@ class TokenStorage {
     await _storage.write(key: _tokenKey, value: token);
     await _storage.write(key: _userKey, value: jsonEncode(user.toJson()));
   }
+
+  /// Replaces only the token, e.g. with the one a password change returns
+  /// (that change ends every older token, this device's included).
+  Future<void> saveToken(String token) => _storage.write(key: _tokenKey, value: token);
 
   Future<void> clear() async {
     await _storage.delete(key: _tokenKey);

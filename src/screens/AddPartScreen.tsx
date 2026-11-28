@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronLeft, Camera, Loader2, Search, CheckCircle2, XCircle, Plus, Trash2, ScanLine, Sparkles } from "lucide-react";
 import { api } from "../services/api";
+import { uploadImages } from "../services/imageUpload";
 import { Part } from "../types";
 
 interface AddPartScreenProps {
@@ -57,15 +58,23 @@ export const AddPartScreen: React.FC<AddPartScreenProps> = ({ onBack, onSuccess,
     }
   }, [initialPart]);
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Photos are uploaded as soon as they are picked; the part stores their paths.
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files) return;
     const remainingSlots = 10 - images.length;
-    Array.from(files).slice(0, remainingSlots).forEach((file: File) => {
-      const reader = new FileReader();
-      reader.onloadend = () => setImages((prev) => (prev.length >= 10 ? prev : [...prev, reader.result as string]));
-      reader.readAsDataURL(file);
-    });
+    const picked = Array.from(files as FileList).slice(0, remainingSlots);
+    e.target.value = "";
+    if (picked.length === 0) return;
+    setLoading(true);
+    try {
+      const uploaded = await uploadImages(picked);
+      setImages((prev) => [...prev, ...uploaded].slice(0, 10));
+    } catch (err: any) {
+      alert(err.message || "فشل رفع الصور");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const removeImage = (index: number) => setImages((prev) => prev.filter((_, i) => i !== index));

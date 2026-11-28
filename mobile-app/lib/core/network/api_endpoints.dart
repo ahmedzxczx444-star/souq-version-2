@@ -69,6 +69,7 @@ class ApiEndpoints {
   static const logoutAll = '/api/auth/logout-all';
   static const deleteAccount = '/api/auth/delete-account';
   static const me = '/api/auth/me';
+  static const refresh = '/api/auth/refresh';
 
   // Cars
   static const cars = '/api/cars';

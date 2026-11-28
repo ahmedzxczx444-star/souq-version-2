@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, lazy, Suspense } from "react";
 import { HomeScreen } from "./screens/HomeScreen";
 import { DetailsScreen } from "./screens/DetailsScreen";
 import { ReelsScreen } from "./screens/ReelsScreen";
@@ -6,27 +6,10 @@ import { FavoritesScreen } from "./screens/FavoritesScreen";
 import { DealerScreen } from "./screens/DealerScreen";
 import { AuthScreen } from "./screens/AuthScreen";
 import { ProfileScreen } from "./screens/ProfileScreen";
-import { AddCarScreen } from "./screens/AddCarScreen";
-import { AddReelScreen } from "./screens/AddReelScreen";
-import { DealerDashboard } from "./screens/DealerDashboard";
 import { SmartAIScreen } from "./screens/SmartAIScreen";
-import { AdminDashboard } from "./screens/AdminDashboard";
-import { NotificationsScreen } from "./screens/NotificationsScreen";
-import { PrivacySecurityScreen } from "./screens/PrivacySecurityScreen";
-import { SettingsScreen } from "./screens/SettingsScreen";
-import { TermsScreen } from "./screens/TermsScreen";
-import { PrivacyScreen } from "./screens/PrivacyScreen";
-import { ContactScreen } from "./screens/ContactScreen";
 import { FeaturedCarsScreen } from "./screens/FeaturedCarsScreen";
 import { AllDealersScreen } from "./screens/AllDealersScreen";
-import { SubscriptionPlans } from "./screens/SubscriptionPlans"; // ADDED
 import { SearchResultsScreen } from "./screens/SearchResultsScreen";
-import { MultiBranchDashboard } from "./screens/MultiBranchDashboard";
-import { ChainDashboard } from "./screens/ChainDashboard";
-import { ImporterDashboard } from "./screens/ImporterDashboard";
-import { OfficialAgentDashboard } from "./screens/OfficialAgentDashboard";
-import { PartsDashboard } from "./screens/PartsDashboard";
-import { AddPartScreen } from "./screens/AddPartScreen";
 import { PartDetailsScreen } from "./screens/PartDetailsScreen";
 import { UnifiedSearchScreen } from "./screens/UnifiedSearchScreen";
 import { BottomNav } from "./components/BottomNav";
@@ -35,7 +18,26 @@ import { api } from "./services/api";
 import { AnimatePresence, motion } from "motion/react";
 import { Language, translations } from "./constants/translations";
 import { Languages } from "lucide-react";
-import { DeleteAccountScreen } from "./screens/DeleteAccountScreen";
+
+// Dashboards, forms and secondary pages load on first use, keeping the first page small.
+const AddCarScreen = lazy(() => import("./screens/AddCarScreen").then((m) => ({ default: m.AddCarScreen })));
+const AddReelScreen = lazy(() => import("./screens/AddReelScreen").then((m) => ({ default: m.AddReelScreen })));
+const DealerDashboard = lazy(() => import("./screens/DealerDashboard").then((m) => ({ default: m.DealerDashboard })));
+const AdminDashboard = lazy(() => import("./screens/AdminDashboard").then((m) => ({ default: m.AdminDashboard })));
+const NotificationsScreen = lazy(() => import("./screens/NotificationsScreen").then((m) => ({ default: m.NotificationsScreen })));
+const PrivacySecurityScreen = lazy(() => import("./screens/PrivacySecurityScreen").then((m) => ({ default: m.PrivacySecurityScreen })));
+const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen })));
+const TermsScreen = lazy(() => import("./screens/TermsScreen").then((m) => ({ default: m.TermsScreen })));
+const PrivacyScreen = lazy(() => import("./screens/PrivacyScreen").then((m) => ({ default: m.PrivacyScreen })));
+const ContactScreen = lazy(() => import("./screens/ContactScreen").then((m) => ({ default: m.ContactScreen })));
+const SubscriptionPlans = lazy(() => import("./screens/SubscriptionPlans").then((m) => ({ default: m.SubscriptionPlans })));
+const MultiBranchDashboard = lazy(() => import("./screens/MultiBranchDashboard").then((m) => ({ default: m.MultiBranchDashboard })));
+const ChainDashboard = lazy(() => import("./screens/ChainDashboard").then((m) => ({ default: m.ChainDashboard })));
+const ImporterDashboard = lazy(() => import("./screens/ImporterDashboard").then((m) => ({ default: m.ImporterDashboard })));
+const OfficialAgentDashboard = lazy(() => import("./screens/OfficialAgentDashboard").then((m) => ({ default: m.OfficialAgentDashboard })));
+const PartsDashboard = lazy(() => import("./screens/PartsDashboard").then((m) => ({ default: m.PartsDashboard })));
+const AddPartScreen = lazy(() => import("./screens/AddPartScreen").then((m) => ({ default: m.AddPartScreen })));
+const DeleteAccountScreen = lazy(() => import("./screens/DeleteAccountScreen").then((m) => ({ default: m.DeleteAccountScreen })));
 
 type Screen = "home" | "reels" | "favorites" | "profile" | "details" | "dealer" | "add-car" | "add-reel" | "dealer-dashboard" | "smart-ai" | "admin" | "notifications" | "privacy-security" | "settings" | "terms" | "privacy" | "contact" | "featured-cars" | "all-dealers" | "subscription-plans" | "search-results" | "multi-branch-dashboard" | "chain-dashboard" | "importer-dashboard" | "official-agent-dashboard" | "parts-dashboard" | "add-part" | "part-details" | "unified-search" | "delete-account"; // UPDATED
 
@@ -76,6 +78,10 @@ export default function App() {
     if (storedUser && token) {
       setUser(JSON.parse(storedUser));
       fetchFavorites();
+      // Keep an active session alive; a session the server ended signs out here.
+      api.auth.refreshSession().then((result) => {
+        if (result === "expired") handleLogout();
+      });
     }
     
     if (window.location.pathname === "/admin") {
@@ -402,7 +408,9 @@ export default function App() {
           exit={{ opacity: 0, x: lang === 'ar' ? 10 : -10 }}
           transition={{ duration: 0.2 }}
         >
-          {renderScreen()}
+          <Suspense fallback={<div className="min-h-screen" aria-busy="true" />}>
+            {renderScreen()}
+          </Suspense>
         </motion.div>
       </AnimatePresence>
       

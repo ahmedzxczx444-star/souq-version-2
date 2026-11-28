@@ -15,7 +15,21 @@ class AuthNotifier extends AsyncNotifier<User?> {
     final storage = ref.watch(tokenStorageProvider);
     final token = await storage.readToken();
     if (token == null) return null;
-    return storage.readUser();
+    final user = await storage.readUser();
+    if (user != null) Future.microtask(_renewSession);
+    return user;
+  }
+
+  /// Keeps an active session alive: tokens last 7 days and are renewed on
+  /// every start. Offline or a server error leaves the stored token as it
+  /// is; a refused token signs out through ApiClient's 401 handler.
+  Future<void> _renewSession() async {
+    try {
+      final fresh = await ref.read(authRepositoryProvider).refreshToken();
+      if (fresh != null) await ref.read(tokenStorageProvider).saveToken(fresh);
+    } catch (_) {
+      // Network or server trouble: try again on the next start.
+    }
   }
 
   Future<void> applyAuthResponse(AuthResponse response) async {
@@ -28,9 +42,9 @@ class AuthNotifier extends AsyncNotifier<User?> {
     state = const AsyncData(null);
   }
 
-  /// Called by ApiClient's 401 interceptor. There's no refresh-token
-  /// endpoint on the backend (JWT is a flat 1h expiry — see server.ts), so
-  /// any 401 means the session is gone and the user must sign in again.
+  /// Called by ApiClient's 401 interceptor. A 401 means the session is gone
+  /// (expired after 7 days without a start, or ended by the server) and the
+  /// user must sign in again.
   void forceLogout() {
     unawaited(logout());
   }

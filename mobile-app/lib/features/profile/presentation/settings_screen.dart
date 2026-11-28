@@ -234,7 +234,8 @@ class _ChangePasswordDialogState extends ConsumerState<_ChangePasswordDialog> {
       _error = null;
     });
     try {
-      await ref.read(authRepositoryProvider).changePassword(currentPassword: _current.text, newPassword: _next.text);
+      final token = await ref.read(authRepositoryProvider).changePassword(currentPassword: _current.text, newPassword: _next.text);
+      if (token != null) await ref.read(tokenStorageProvider).saveToken(token);
       if (mounted) Navigator.pop(context, true);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = errorMessage(e, ref.read(stringsProvider)));

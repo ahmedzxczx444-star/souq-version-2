@@ -35,6 +35,8 @@ Set these in the platform, never in the repository.
 | `ALLOW_EPHEMERAL_STORAGE` | no | on Railway the server refuses to start unless a Volume is attached and holds `DATABASE_PATH` and `UPLOADS_DIR`. `true` skips that check — only for a throwaway service whose data may be lost on every deploy |
 | `GEMINI_API_KEY` | no | enables AI search |
 | `RECAPTCHA_SECRET` | no | leave unset — the mobile apps do not send captcha tokens |
+| `UPLOAD_QUOTA_MB_PER_DEALER` | no | media one dealer may keep uploaded, in MB; default `500` |
+| `UPLOAD_MIN_FREE_MB` | no | uploads pause while the volume has less free space than this, in MB, so the database always has room; default `512` |
 | `PORT` | no | set by the platform; defaults to 3000 |
 
 The server exits immediately with a list of problems if a required value is
@@ -99,6 +101,9 @@ node -e "require('better-sqlite3')(process.env.DATABASE_PATH||'automarket.db',{r
 Run it on a schedule and copy the result, together with the uploads folder,
 off the server. To restore, stop the server, replace the database file with a
 backup, and start it again.
+
+The full procedure (schedule, off-volume copies, verification, restore drill,
+disaster recovery) is in [docs/OPERATIONS-RUNBOOK.md](docs/OPERATIONS-RUNBOOK.md).
 
 ## Local production check
 

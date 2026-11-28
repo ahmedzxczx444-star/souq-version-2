@@ -287,7 +287,7 @@ export const api = {
       }
       return res.json();
     },
-    changePassword: async (data: any): Promise<{ success: boolean }> => {
+    changePassword: async (data: any): Promise<{ success: boolean; token?: string }> => {
       const res = await fetch(`${API_BASE}/auth/change-password`, {
         method: "POST",
         headers: getHeaders(),
@@ -297,7 +297,27 @@ export const api = {
         const error = await res.json();
         throw new Error(error.error || "Failed to change password");
       }
-      return res.json();
+      const result = await res.json();
+      // The change ends every older session, this one's token included:
+      // continue with the fresh token the server returned.
+      if (typeof result.token === "string") localStorage.setItem("token", result.token);
+      return result;
+    },
+    /**
+     * Renews the stored session token (7-day tokens, renewed on every visit).
+     * "expired" means the session was ended (expired, revoked, banned): sign out.
+     */
+    refreshSession: async (): Promise<"renewed" | "expired" | "offline"> => {
+      try {
+        const res = await fetch(`${API_BASE}/auth/refresh`, { method: "POST", headers: getHeaders() });
+        if (res.status === 401) return "expired";
+        if (!res.ok) return "offline";
+        const data = await res.json();
+        if (typeof data.token === "string") localStorage.setItem("token", data.token);
+        return "renewed";
+      } catch {
+        return "offline";
+      }
     },
     logoutAll: async (): Promise<{ success: boolean }> => {
       const res = await fetch(`${API_BASE}/auth/logout-all`, {

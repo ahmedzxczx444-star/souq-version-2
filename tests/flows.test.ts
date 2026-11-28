@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import bcrypt from "bcryptjs";
-import { adminToken, api, createCar, createDealer, createUser, login, startTestServer, TestServer, withDb } from "./helpers";
+import { adminToken, api, createCar, createDealer, createUser, login, MP4_BYTES, placedImage, startTestServer, TestServer, withDb } from "./helpers";
 
 let server: TestServer;
 
@@ -132,7 +132,7 @@ describe("registration, OTP and login", () => {
     assert.ok(dealerId);
     assert.equal(withDb(server, (db) => (db.prepare("SELECT status s FROM dealers WHERE id = ?").get(dealerId) as any).s), "pending");
 
-    const listing = { make: "Flow", model: "Car", year: 2024, price: 500000, mileage: 1, location: "Cairo", images: ["https://example.invalid/a.jpg"] };
+    const listing = { make: "Flow", model: "Car", year: 2024, price: 500000, mileage: 1, location: "Cairo", images: [placedImage(server)] };
     // (Publishing while pending is covered in security.test.ts; a second attempt
     // here would only hit the 10-second add-listing cooldown.)
     assert.equal((await api(server, "GET", `/api/dealers/${dealerId}`)).status, 404, "a pending dealer has no public page");
@@ -186,7 +186,7 @@ describe("uploads", () => {
   test("reel videos: only mp4/mov with a video content type", async () => {
     const dealer = createDealer(server, "active");
     const session = await login(server, dealer.email, dealer.password);
-    const fakeVideo = { name: "clip.mp4", type: "video/mp4", data: Buffer.from("not really a video") };
+    const fakeVideo = { name: "clip.mp4", type: "video/mp4", data: MP4_BYTES };
 
     assert.equal((await upload("/api/reels/upload", "video", [fakeVideo])).status, 401);
     const accepted = await upload("/api/reels/upload", "video", [fakeVideo], session.json.token);

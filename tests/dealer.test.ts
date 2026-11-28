@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { api, createCar, createDealer, createUser, login, startTestServer, TestServer, withDb } from "./helpers";
+import { api, createCar, createDealer, createUser, login, MP4_BYTES, placedImage, startTestServer, TestServer, withDb } from "./helpers";
 
 let server: TestServer;
 
@@ -30,7 +30,7 @@ async function upload(route: string, field: string, file: { name: string; type: 
 }
 
 const png = { name: "car.png", type: "image/png", data: Buffer.from("89504e470d0a1a0a", "hex") };
-const mp4 = { name: "clip.mp4", type: "video/mp4", data: Buffer.from("not really a video") };
+const mp4 = { name: "clip.mp4", type: "video/mp4", data: MP4_BYTES };
 
 const carBody = (images: string[], extra: Record<string, unknown> = {}) => ({
   make: "Toyota", model: "Corolla", year: 2023, price: 900000, mileage: 15000, location: "Cairo",
@@ -100,7 +100,7 @@ describe("listing management", () => {
     const video = await upload("/api/reels/upload", "video", mp4, token);
     assert.equal(video.status, 200);
 
-    const created = await api(server, "POST", "/api/cars", { token, body: carBody(["/uploads/cars/x.png"], { video_url: video.json.video_url }) });
+    const created = await api(server, "POST", "/api/cars", { token, body: carBody([placedImage(server)], { video_url: video.json.video_url }) });
     assert.equal(created.status, 200);
 
     const reels = await api(server, "GET", "/api/dealer/reels", { token });

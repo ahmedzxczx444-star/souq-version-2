@@ -7,7 +7,6 @@ import Database from "better-sqlite3";
 import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
-import { WebSocketServer, WebSocket } from "ws";
 import { createServer } from "http";
 import multer from "multer";
 import fs from "fs";
@@ -33,10 +32,32 @@ import { searchParts, searchPartsByFilters, parsePartQuery } from "./ai/partsSea
 import { respondWithPartsCandidates, buildDeterministicPartsReply } from "./ai/partsChat";
 import { loadConfig, ConfigError, AppConfig } from "./config";
 import {
+  discardCreated,
+  ensureMediaSchema,
+  fileOwner,
+  looksLikeVideo,
+  MAX_IMAGE_BYTES,
+  MAX_VIDEO_BYTES,
+  MediaError,
+  mediaLimitsFromEnv,
+  pruneUnattachedUploads,
+  readHead,
+  recordFile,
+  releaseFiles,
+  removeQuietly,
+  resolveImages,
+  resolveLogo,
+  sniffImage,
+  storageRefusal,
+  uploadedPath,
+} from "./services/media";
+import { CAR_STATUSES, validateCarFields, ValidationError } from "./services/validation";
+import {
   accountBlockReason,
   bootstrapAccounts,
   bumpTokenVersion,
   makeAsyncSafe,
+  selfServiceResetAllowed,
   unusablePasswordHash,
 } from "./services/accounts";
 
@@ -536,6 +557,22 @@ try { db.exec("ALTER TABLE conversations ADD COLUMN item_type TEXT DEFAULT 'car'
 initOtpService(db);
 setInterval(clearExpiredOtps, 15 * 60 * 1000);
 
+// Uploaded-file bookkeeping (per-dealer storage quota, cleanup of abandoned uploads).
+ensureMediaSchema(db);
+const mediaLimits = mediaLimitsFromEnv();
+// Photos and videos uploaded for a form that was never saved are removed after
+// 48 hours (only files recorded since this bookkeeping exists).
+const pruneAbandonedUploads = () => {
+  try {
+    const removed = pruneUnattachedUploads(db, config.uploadsDir);
+    if (removed > 0) console.log(`[media] removed ${removed} abandoned upload(s)`);
+  } catch (e) {
+    console.error("[media] cleanup of abandoned uploads failed:", e);
+  }
+};
+pruneAbandonedUploads();
+setInterval(pruneAbandonedUploads, 6 * 60 * 60 * 1000).unref();
+
 // Seed Data if empty
 const dealerCount = db.prepare("SELECT COUNT(*) as count FROM dealers").get() as { count: number };
 const carCount = db.prepare("SELECT COUNT(*) as count FROM cars").get() as { count: number };
@@ -612,20 +649,28 @@ async function startServer() {
   console.log("Starting server initialization...");
   const app = express();
   const server = createServer(app);
-  const wss = new WebSocketServer({ server });
   const PORT = config.port;
   const JWT_SECRET = config.jwtSecret;
 
   // Behind a platform proxy the client IP is in X-Forwarded-For; without this
   // every visitor would share one rate-limit bucket.
   app.set("trust proxy", config.trustProxy);
+  // Query strings here are flat (?q=, ?type=, ?status=). Node's own parser
+  // handles them and keeps the qs version Express 4 pins (with open advisories)
+  // off the request path.
+  app.set("query parser", "simple");
 
-  // `tv` ties a token to the user's current token_version, so sessions can be revoked.
+  // `tv` ties a token to the user's current token_version, so sessions can be
+  // revoked at once (logout-all, password change or reset, ban, suspension,
+  // deletion): every request re-checks it. Tokens last 7 days, and the
+  // clients renew theirs through /api/auth/refresh when they start, so an
+  // active user is not signed out mid-use.
+  const TOKEN_LIFETIME = "7d";
   const signToken = (user: any, dealerId: any) =>
     jwt.sign(
       { id: user.id, email: user.email, name: user.name, role: user.role, dealerId, tv: user.token_version || 0 },
       JWT_SECRET,
-      { expiresIn: '1h' }
+      { expiresIn: TOKEN_LIFETIME }
     );
 
   const normalizeEmail = (value: unknown): string | false =>
@@ -656,13 +701,25 @@ async function startServer() {
     }
   });
 
+  // Stored names are generated here; the extension comes from the accepted
+  // content type, never from the client's file name (a "photo" named x.html
+  // would otherwise be served back as a web page from this site).
+  const VIDEO_EXT: Record<string, string> = { "video/mp4": ".mp4", "video/quicktime": ".mov" };
+  const IMAGE_EXT: Record<string, string> = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
+  const storedName = (prefix: string, ext: string) => `${prefix}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}${ext}`;
+  /** Names a file and remembers its path on the request, so a half-written file can be found and removed. */
+  const nameFor = (req: any, dir: string, prefix: string, ext: string) => {
+    const name = storedName(prefix, ext);
+    (req.uploadPaths ??= []).push(path.join(dir, name));
+    return name;
+  };
+
   const storage = multer.diskStorage({
     destination: (req, file, cb) => {
       cb(null, uploadDir);
     },
     filename: (req, file, cb) => {
-      const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
-      cb(null, "reel-" + uniqueSuffix + path.extname(file.originalname));
+      cb(null, nameFor(req, uploadDir, "reel", VIDEO_EXT[file.mimetype] || ".mp4"));
     },
   });
 
@@ -671,21 +728,20 @@ async function startServer() {
       cb(null, carImagesDir);
     },
     filename: (req, file, cb) => {
-      const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
-      cb(null, "car-" + uniqueSuffix + path.extname(file.originalname));
+      cb(null, nameFor(req, carImagesDir, "car", IMAGE_EXT[file.mimetype] || ".jpg"));
     },
   });
 
+  // Small multipart envelopes: no stray fields, no huge field names or values.
+  const multipartLimits = { fields: 5, fieldNameSize: 100, fieldSize: 1024, parts: 15 };
+
   const upload = multer({
     storage: storage,
-    limits: {
-      fileSize: 100 * 1024 * 1024, // 100MB
-    },
+    limits: { ...multipartLimits, fileSize: MAX_VIDEO_BYTES, files: 1 },
     fileFilter: (req, file, cb) => {
       const allowedTypes = [".mp4", ".mov"];
-      const allowedMimeTypes = ["video/mp4", "video/quicktime"];
       const ext = path.extname(file.originalname).toLowerCase();
-      if (allowedTypes.includes(ext) && allowedMimeTypes.includes(file.mimetype)) {
+      if (allowedTypes.includes(ext) && VIDEO_EXT[file.mimetype]) {
         cb(null, true);
       } else {
         cb(new Error("Only .mp4 and .mov formats are allowed"));
@@ -695,18 +751,84 @@ async function startServer() {
 
   const uploadCarImages = multer({
     storage: carImageStorage,
-    limits: {
-      fileSize: 5 * 1024 * 1024, // 5MB per image
-    },
+    limits: { ...multipartLimits, fileSize: MAX_IMAGE_BYTES, files: 10 },
     fileFilter: (req, file, cb) => {
-      const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
-      if (allowedTypes.includes(file.mimetype)) {
+      if (IMAGE_EXT[file.mimetype]) {
         cb(null, true);
       } else {
         cb(new Error("Only .jpg, .png and .webp formats are allowed"));
       }
     },
   });
+
+  /** Every file multer wrote for this request (on success or failure). */
+  const writtenFiles = (req: any): string[] => {
+    const files: any[] = [];
+    if (req.file) files.push(req.file);
+    if (Array.isArray(req.files)) files.push(...req.files);
+    return [...new Set([...files.map((f) => f.path), ...(req.uploadPaths || [])].filter(Boolean))];
+  };
+
+  /**
+   * Runs before multer, so a refused request never writes a byte: the caller
+   * must be a dealer whose showroom is active or awaiting approval, and the
+   * dealer's quota and the volume's free space must allow more uploads.
+   */
+  const mediaGate = (req: any, res: any, next: any) => {
+    if (req.user.role !== 'dealer') return res.status(403).json({ error: "Only dealers can upload media" });
+    const dealer = db.prepare("SELECT id, status FROM dealers WHERE user_id = ?").get(req.user.id) as any;
+    if (!dealer || !["active", "pending"].includes(dealer.status)) {
+      return res.status(403).json({ error: "Only dealers can upload media" });
+    }
+    const declared = Number(req.headers["content-length"]) || 0;
+    const refusal = storageRefusal(db, config.uploadsDir, mediaLimits, dealer.id, declared);
+    if (refusal) return res.status(413).json({ error: refusal });
+    req.mediaDealerId = dealer.id;
+    next();
+  };
+
+  /**
+   * Runs a multer middleware, then checks every stored file's real bytes.
+   * Whatever goes wrong (multer error, interrupted upload, wrong content,
+   * quota), every file written for this request is removed again.
+   */
+  const receiveFiles = (middleware: any, check: (head: Buffer, file: any) => boolean, invalidMessage: string) =>
+    (req: any, res: any, next: any) => {
+      let finished = false;
+      // A client that disconnects mid-upload: drop what was written, including
+      // a file still being written (removed once its stream has let go).
+      req.on("close", () => {
+        if (finished || req.complete) return;
+        const partial = writtenFiles(req);
+        removeQuietly(partial);
+        setTimeout(() => removeQuietly(partial), 1000).unref();
+      });
+      middleware(req, res, (err: any) => {
+        finished = true;
+        const files = writtenFiles(req);
+        const fail = (status: number, error: string) => {
+          removeQuietly(files);
+          res.status(status).json({ error });
+        };
+        if (err instanceof multer.MulterError) {
+          if (err.code === "LIMIT_FILE_COUNT") return fail(400, "Maximum 10 images allowed");
+          if (err.code === "LIMIT_FILE_SIZE") return fail(413, "File is too large");
+          return fail(400, `Upload error: ${err.message}`);
+        }
+        if (err) return fail(400, err.message || "Upload failed");
+        try {
+          for (const f of [req.file, ...(Array.isArray(req.files) ? req.files : [])].filter(Boolean)) {
+            if (!check(readHead(f.path), f)) return fail(400, invalidMessage);
+          }
+        } catch {
+          return fail(400, invalidMessage);
+        }
+        const total = [req.file, ...(Array.isArray(req.files) ? req.files : [])].filter(Boolean).reduce((n: number, f: any) => n + f.size, 0);
+        const refusal = storageRefusal(db, config.uploadsDir, mediaLimits, req.mediaDealerId, total);
+        if (refusal) return fail(413, refusal);
+        next();
+      });
+    };
 
   // Requests without an Origin header (the mobile apps, server-to-server) are
   // not subject to CORS. Browsers: the site itself is same-origin; other
@@ -725,13 +847,51 @@ async function startServer() {
       res.status(503).json({ status: "unavailable" });
     }
   });
+  // Security headers. The Content-Security-Policy lists exactly what the
+  // website loads: its own bundle, reCAPTCHA, Google Fonts, and images or
+  // videos over https (listings may point at older external photos). It is
+  // production-only because the development server injects inline scripts.
   app.use(helmet({
-    contentSecurityPolicy: false, // Disable CSP for simplicity in this environment if needed, or configure properly
-    xFrameOptions: false,
+    contentSecurityPolicy: config.isProduction
+      ? {
+          useDefaults: false,
+          directives: {
+            defaultSrc: ["'self'"],
+            scriptSrc: ["'self'", "https://www.google.com/recaptcha/", "https://www.gstatic.com/recaptcha/"],
+            styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+            fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
+            imgSrc: ["'self'", "data:", "blob:", "https:"],
+            mediaSrc: ["'self'", "blob:", "https:"],
+            connectSrc: ["'self'", "https://www.google.com/recaptcha/"],
+            frameSrc: ["https://www.google.com/recaptcha/", "https://recaptcha.google.com/recaptcha/"],
+            frameAncestors: ["'none'"],
+            objectSrc: ["'none'"],
+            baseUri: ["'self'"],
+            formAction: ["'self'"],
+            upgradeInsecureRequests: [],
+          },
+        }
+      : false,
+    // The site is never shown inside another site's frame (clickjacking).
+    xFrameOptions: { action: "deny" },
+    referrerPolicy: { policy: "strict-origin-when-cross-origin" },
   }));
   app.use(xss());
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  // Body size by purpose: JSON is small everywhere except the few routes that
+  // still accept an inline image (website logo at sign-up, older website
+  // listing forms, AI photo search). Files go through multipart uploads.
+  const LARGE_JSON_ROUTES = [
+    /^\/api\/auth\/register$/,
+    /^\/api\/dealer\/profile$/,
+    /^\/api\/cars(\/\d+)?$/,
+    /^\/api\/parts(\/\d+)?$/,
+    /^\/api\/parts\/(recognize-image|image-search|recognize-barcode)$/,
+    /^\/api\/official\/offers$/,
+  ];
+  const smallJson = express.json({ limit: "1mb" });
+  const largeJson = express.json({ limit: "12mb" });
+  app.use((req, res, next) => (LARGE_JSON_ROUTES.some((r) => r.test(req.path)) ? largeJson : smallJson)(req, res, next));
+  app.use(express.urlencoded({ limit: "100kb", extended: true }));
   
   // Rate limiting for auth routes
   const authLimiter = rateLimit({
@@ -761,7 +921,13 @@ async function startServer() {
     }
   };
 
-  app.use("/uploads", express.static(config.uploadsDir, { dotfiles: "deny", index: false }));
+  // Uploaded files are only ever images and videos: even if one were not,
+  // the browser may not run it or let it act as a page of this site.
+  app.use("/uploads", express.static(config.uploadsDir, {
+    dotfiles: "deny",
+    index: false,
+    setHeaders: (res) => res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; sandbox"),
+  }));
 
   // Auth Middleware
   const authenticate = (req: any, res: any, next: any) => {
@@ -822,17 +988,85 @@ async function startServer() {
     }
   };
 
+  // Featured logic: luxury brands or price >= 5,000,000
+  const LUXURY_BRANDS = ["porsche", "ferrari", "lamborghini", "rolls-royce", "bentley", "aston martin", "mclaren", "maserati", "bugatti", "maybach"];
+  const isFeaturedListing = (make: string, price: number) => (LUXURY_BRANDS.includes(make.toLowerCase()) || price >= 5000000 ? 1 : 0);
+
+  const parseImageList = (value: unknown): string[] => {
+    if (typeof value !== "string" || !value) return [];
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+
+  /** A reel video this server stored, uploaded by this dealer (or recorded before uploads had owners). */
+  const ownUploadedReel = (url: unknown, dealerId: number): url is string => {
+    if (!isUploadedReelUrl(url)) return false;
+    const file = uploadedPath(config.uploadsDir, url);
+    if (!file || !fs.existsSync(file)) return false;
+    const owner = fileOwner(db, url);
+    return owner === null || owner === dealerId;
+  };
+
+  /** Account erasure (services/accountDeletion.ts) plus this server's file bookkeeping. */
+  const closeAccount = (userId: number) => {
+    const { dealerId, removedFiles } = eraseAccount(db, userId, config.uploadsDir);
+    if (dealerId !== null) db.prepare("DELETE FROM media_files WHERE dealer_id = ?").run(dealerId);
+    return removedFiles;
+  };
+
+  /**
+   * Deletes a listing and everything hanging off it in one transaction, then
+   * removes its photos and reel videos once nothing else references them.
+   */
+  const deleteCar = (carId: number) => {
+    const files: string[] = [];
+    db.transaction(() => {
+      const car = db.prepare("SELECT images FROM cars WHERE id = ?").get(carId) as any;
+      if (!car) return;
+      files.push(...parseImageList(car.images));
+      for (const r of db.prepare("SELECT video_url FROM reels WHERE car_id = ?").all(carId) as any[]) files.push(r.video_url);
+      db.prepare("DELETE FROM favorites WHERE car_id = ?").run(carId);
+      db.prepare("DELETE FROM reel_likes WHERE reel_id IN (SELECT id FROM reels WHERE car_id = ?)").run(carId);
+      db.prepare("DELETE FROM car_warranties WHERE car_id = ?").run(carId);
+      db.prepare("DELETE FROM reels WHERE car_id = ?").run(carId);
+      const conversations = db.prepare("SELECT id FROM conversations WHERE car_id = ?").all(carId) as any[];
+      for (const c of conversations) db.prepare("DELETE FROM messages WHERE conversation_id = ?").run(c.id);
+      db.prepare("DELETE FROM conversations WHERE car_id = ?").run(carId);
+      db.prepare("UPDATE shipment_items SET car_id = NULL WHERE car_id = ?").run(carId);
+      db.prepare("DELETE FROM cars WHERE id = ?").run(carId);
+    })();
+    releaseFiles(db, config.uploadsDir, files);
+  };
+
   // Cooldown system
   const lastAction = new Map<string, number>();
+  const COOLDOWN_MAX_MS = 10 * 60 * 1000;
+  // Entries older than any cooldown are dropped, so the map cannot grow without bound.
+  setInterval(() => {
+    const cutoff = Date.now() - COOLDOWN_MAX_MS;
+    for (const [key, at] of lastAction) if (at < cutoff) lastAction.delete(key);
+  }, COOLDOWN_MAX_MS).unref();
   const cooldownMiddleware = (actionName: string, seconds: number) => (req: any, res: any, next: any) => {
     const userId = req.user?.id || req.ip;
     const key = `${actionName}:${userId}`;
     const now = Date.now();
-    const last = lastAction.get(key) || 0;
-    if (now - last < seconds * 1000) {
+    const previous = lastAction.get(key);
+    if (previous !== undefined && now - previous < seconds * 1000) {
       return res.status(429).json({ error: "Too many requests. Please wait." });
     }
+    // Reserved now (so parallel requests wait too), released again if the
+    // request is refused: fixing a rejected form must not cost a cooldown.
     lastAction.set(key, now);
+    res.on("finish", () => {
+      if (res.statusCode >= 400 && lastAction.get(key) === now) {
+        if (previous === undefined) lastAction.delete(key);
+        else lastAction.set(key, previous);
+      }
+    });
     next();
   };
 
@@ -843,7 +1077,7 @@ async function startServer() {
   // resolves routers in mount order, so the more specific router must come first.
   if (PARTS_MARKETPLACE_ENABLED) {
     app.use("/api/parts", createPartsOrdersRouter({ db, authenticate }));
-    app.use("/api/parts", createPartsRouter({ db, authenticate, genAI, cooldownMiddleware }));
+    app.use("/api/parts", createPartsRouter({ db, authenticate, genAI, cooldownMiddleware, media: { uploadsDir: config.uploadsDir, limits: mediaLimits } }));
   }
 
   // Reporting objectionable content, blocking accounts and the admin review
@@ -1457,13 +1691,16 @@ async function startServer() {
     const dealerId = req.params.id;
     const userId = req.user.id;
 
-    if (!rating || rating < 1 || rating > 5) {
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
       return res.status(400).json({ error: "Invalid rating value" });
     }
 
-    // Check if dealer is rating themselves
-    const dealer = db.prepare("SELECT user_id FROM dealers WHERE id = ?").get(dealerId) as any;
-    if (dealer && dealer.user_id === userId) {
+    // Only an existing, public showroom can be rated; dealers cannot rate themselves.
+    const dealer = db.prepare("SELECT user_id, status FROM dealers WHERE id = ?").get(dealerId) as any;
+    if (!dealer || dealer.status !== 'active') {
+      return res.status(404).json({ error: "Dealer not found" });
+    }
+    if (dealer.user_id === userId) {
       return res.status(403).json({ error: "Dealers cannot rate themselves" });
     }
 
@@ -1508,23 +1745,45 @@ async function startServer() {
       }
     }
 
-    const dealer = db.prepare("SELECT id FROM dealers WHERE user_id = ?").get(req.user.id) as any;
+    const dealer = db.prepare("SELECT id, logo FROM dealers WHERE user_id = ?").get(req.user.id) as any;
     if (!dealer) return res.status(404).json({ error: "Dealer not found" });
 
-    db.prepare(`
-      UPDATE dealers 
-      SET name = ?, logo = ?, description = ?, location = ?, phone = ?, whatsapp_number = ?, address = ?, map_location_link = ?
-      WHERE user_id = ?
-    `).run(name, logo, description, location, phone, whatsapp_number, address, map_location_link, req.user.id);
-    
-    // Update branches
-    if (Array.isArray(branches)) {
-      db.prepare("DELETE FROM dealer_branches WHERE dealer_id = ?").run(dealer.id);
-      const insertBranch = db.prepare("INSERT INTO dealer_branches (dealer_id, name, address, map_link, phone) VALUES (?, ?, ?, ?, ?)");
-      for (const branch of branches) {
-        insertBranch.run(dealer.id, branch.name, branch.address, branch.map_link || null, branch.phone || null);
-      }
+    // A new logo sent inline (website) is stored as a file; other values must be
+    // this server's upload or the default avatar.
+    let resolvedLogo: { logo: string | null; created: string[] };
+    try {
+      resolvedLogo = resolveLogo(db, config.uploadsDir, mediaLimits, dealer.id, logo, dealer.logo);
+    } catch (e) {
+      if (e instanceof MediaError) return res.status(e.status).json({ error: e.message });
+      throw e;
     }
+
+    try {
+      // Profile and branches change together or not at all.
+      db.transaction(() => {
+        db.prepare(`
+          UPDATE dealers
+          SET name = ?, logo = ?, description = ?, location = ?, phone = ?, whatsapp_number = ?, address = ?, map_location_link = ?
+          WHERE user_id = ?
+        `).run(name, resolvedLogo.logo, description, location, phone, whatsapp_number, address, map_location_link, req.user.id);
+
+        if (Array.isArray(branches)) {
+          // Cars and staff assigned to a replaced branch become unassigned.
+          db.prepare("UPDATE cars SET branch_id = NULL WHERE branch_id IN (SELECT id FROM dealer_branches WHERE dealer_id = ?)").run(dealer.id);
+          db.prepare("UPDATE dealer_employees SET branch_id = NULL WHERE branch_id IN (SELECT id FROM dealer_branches WHERE dealer_id = ?)").run(dealer.id);
+          db.prepare("UPDATE service_centers SET branch_id = NULL WHERE branch_id IN (SELECT id FROM dealer_branches WHERE dealer_id = ?)").run(dealer.id);
+          db.prepare("DELETE FROM dealer_branches WHERE dealer_id = ?").run(dealer.id);
+          const insertBranch = db.prepare("INSERT INTO dealer_branches (dealer_id, name, address, map_link, phone) VALUES (?, ?, ?, ?, ?)");
+          for (const branch of branches) {
+            insertBranch.run(dealer.id, branch?.name, branch?.address, branch?.map_link || null, branch?.phone || null);
+          }
+        }
+      })();
+    } catch (e) {
+      discardCreated(db, config.uploadsDir, resolvedLogo.created);
+      throw e;
+    }
+    if (dealer.logo !== resolvedLogo.logo) releaseFiles(db, config.uploadsDir, [dealer.logo]);
 
     res.json({ success: true });
   });
@@ -1657,14 +1916,16 @@ async function startServer() {
         const resolvedBusinessType = business_type || 'car_dealer';
         const resolvedDealerCategory = dealer_category || 'single';
 
-        const existingDealer = db.prepare("SELECT id FROM dealers WHERE user_id = ?").get(userId) as any;
+        // The default avatar first; an uploaded logo replaces it below once the dealer row exists.
+        const defaultLogo = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(escapedName)}`;
+        const existingDealer = db.prepare("SELECT id, logo FROM dealers WHERE user_id = ?").get(userId) as any;
         if (existingDealer) {
           db.prepare(`
             UPDATE dealers SET name = ?, logo = ?, phone = ?, whatsapp_number = ?, branches_count = ?, address = ?, latitude = ?, longitude = ?, business_type = ?, dealer_category = ?
             WHERE id = ?
           `).run(
             escapedName,
-            logo || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(escapedName)}`,
+            defaultLogo,
             validator.escape(phone || ''),
             validator.escape(whatsapp_number || ''),
             branches_count || 1,
@@ -1682,7 +1943,7 @@ async function startServer() {
           `).run(
             userId,
             escapedName,
-            logo || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(escapedName)}`,
+            defaultLogo,
             validator.escape(phone || ''),
             validator.escape(whatsapp_number || ''),
             branches_count || 1,
@@ -1693,6 +1954,17 @@ async function startServer() {
             resolvedBusinessType,
             resolvedDealerCategory
           );
+        }
+        if (existingDealer) releaseFiles(db, config.uploadsDir, [existingDealer.logo]);
+        if (logo) {
+          const dealerRow = db.prepare("SELECT id FROM dealers WHERE user_id = ?").get(userId) as any;
+          try {
+            const stored = resolveLogo(db, config.uploadsDir, mediaLimits, dealerRow.id, logo, null);
+            db.prepare("UPDATE dealers SET logo = ? WHERE id = ?").run(stored.logo || defaultLogo, dealerRow.id);
+          } catch (e) {
+            // An unusable logo never blocks registration: the default avatar stays.
+            if (!(e instanceof MediaError)) throw e;
+          }
         }
       }
 
@@ -1717,7 +1989,8 @@ async function startServer() {
   const handleSendOtp = async (req: any, res: any) => {
     let { email, purpose } = req.body;
     email = normalizeEmail(email);
-    const allowedPurposes = ["register", "forgot_password", "change_email"];
+    // "change_email" has no flow that uses its code, so it sends nothing any more.
+    const allowedPurposes = ["register", "forgot_password"];
 
     if (!email || !validator.isEmail(email)) {
       return res.status(400).json({ error: "Valid email is required" });
@@ -1726,13 +1999,20 @@ async function startServer() {
       return res.status(400).json({ error: "Invalid purpose" });
     }
 
-    const user = db.prepare("SELECT id, name, is_verified FROM users WHERE email = ?").get(email) as any;
+    const user = db.prepare("SELECT id, name, role, is_verified FROM users WHERE email = ?").get(email) as any;
 
-    if (purpose === "forgot_password" && !user) {
+    // Unknown addresses and administrators get the same answer and no email
+    // (see selfServiceResetAllowed).
+    if (purpose === "forgot_password" && !selfServiceResetAllowed(user)) {
       return res.json({ success: true }); // Don't reveal if the account exists
     }
     if (purpose === "register" && user?.is_verified) {
       return res.status(400).json({ error: "Email already verified" });
+    }
+    // A sign-up code goes only to an address with a pending registration:
+    // this endpoint cannot be used to send email to arbitrary addresses.
+    if (purpose === "register" && !user) {
+      return res.json({ success: true });
     }
 
     const result = await sendOtp(email, purpose, req.ip, user?.name);
@@ -1794,9 +2074,9 @@ async function startServer() {
     if (!email) {
       return res.status(400).json({ error: "Valid email is required" });
     }
-    const user = db.prepare("SELECT id, name FROM users WHERE email = ?").get(email) as any;
+    const user = db.prepare("SELECT id, name, role FROM users WHERE email = ?").get(email) as any;
 
-    if (!user) {
+    if (!selfServiceResetAllowed(user)) {
       return res.json({ success: true }); // Don't reveal if user exists
     }
 
@@ -1817,6 +2097,14 @@ async function startServer() {
     }
     if (password.length < 6) {
       return res.status(400).json({ error: "Password must be at least 6 characters" });
+    }
+
+    // Checked before the code: an administrator's password is never reset
+    // here, even with a code issued before this rule existed. The answer is
+    // the one an address without a pending code gets.
+    const owner = db.prepare("SELECT id, role FROM users WHERE email = ?").get(email) as any;
+    if (owner && !selfServiceResetAllowed(owner)) {
+      return res.status(400).json({ error: "No verification code found. Please request a new one." });
     }
 
     const result = await verifyOtp(email, "forgot_password", String(otp));
@@ -1908,9 +2196,14 @@ async function startServer() {
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     db.prepare("UPDATE users SET password = ? WHERE id = ?").run(hashedPassword, req.user.id);
-    
+    // Every other session ends (as after a reset or logout-all); this device
+    // continues with the fresh token returned here.
+    bumpTokenVersion(db, req.user.id);
+    const fresh = db.prepare("SELECT id, email, name, role, COALESCE(token_version, 0) as token_version FROM users WHERE id = ?").get(req.user.id) as any;
+    const dealerRow = fresh.role === 'dealer' ? (db.prepare("SELECT id FROM dealers WHERE user_id = ?").get(req.user.id) as any) : null;
+
     logActivity("Password changed", req.user.id, "User changed their password");
-    res.json({ success: true });
+    res.json({ success: true, token: signToken(fresh, dealerRow?.id ?? null) });
   });
 
   app.post("/api/auth/logout-all", authenticate, (req: any, res) => {
@@ -1938,7 +2231,7 @@ async function startServer() {
     }
 
     // What is removed and what is kept: services/accountDeletion.ts.
-    eraseAccount(db, user.id, config.uploadsDir);
+    closeAccount(user.id);
     res.json({ success: true });
   });
 
@@ -1960,9 +2253,17 @@ async function startServer() {
     if (user.role === 'super_admin') {
       return res.status(400).json({ error: "Administrator accounts cannot be deleted here" });
     }
-    eraseAccount(db, user.id, config.uploadsDir);
+    closeAccount(user.id);
     logActivity("Account deleted from the website", user.id, "");
     res.json({ success: true });
+  });
+
+  // Swaps a still-valid session token for a fresh one (same session: a
+  // revoked, banned or expired token is refused by authenticate).
+  app.post("/api/auth/refresh", authenticate, (req: any, res) => {
+    const user = db.prepare("SELECT id, email, name, role, COALESCE(token_version, 0) as token_version FROM users WHERE id = ?").get(req.user.id) as any;
+    const dealerRow = user.role === 'dealer' ? (db.prepare("SELECT id FROM dealers WHERE user_id = ?").get(user.id) as any) : null;
+    res.json({ token: signToken(user, dealerRow?.id ?? null), user: { id: user.id, email: user.email, name: user.name, role: user.role, dealerId: dealerRow?.id ?? null } });
   });
 
   app.get("/api/auth/me", authenticate, (req: any, res) => {
@@ -1972,27 +2273,22 @@ async function startServer() {
   });
 
   // Car Management
-  app.post("/api/cars/upload", authenticate, (req: any, res) => {
-    if (req.user.role !== 'dealer') return res.status(403).json({ error: "Only dealers can upload images" });
-    
-    uploadCarImages.array("images", 10)(req, res, (err) => {
-      if (err instanceof multer.MulterError) {
-        if (err.code === 'LIMIT_FILE_COUNT') {
-          return res.status(400).json({ error: "Maximum 10 images allowed" });
-        }
-        return res.status(400).json({ error: `Multer error: ${err.message}` });
-      } else if (err) {
-        return res.status(400).json({ error: err.message });
-      }
-
-      if (!req.files || (req.files as any[]).length === 0) {
+  // Photos for listings, parts and logos (the app uploads all of them here).
+  app.post(
+    "/api/cars/upload",
+    authenticate,
+    mediaGate,
+    receiveFiles(uploadCarImages.array("images", 10), (head, f) => sniffImage(head) === f.mimetype, "Only .jpg, .png and .webp images are allowed"),
+    (req: any, res) => {
+      const files = (req.files as any[]) || [];
+      if (files.length === 0) {
         return res.status(400).json({ error: "At least 1 image is required" });
       }
-
-      const imageUrls = (req.files as any[]).map(file => `/uploads/cars/${file.filename}`);
+      const imageUrls = files.map((file) => `/uploads/cars/${file.filename}`);
+      files.forEach((file, i) => recordFile(db, imageUrls[i], req.mediaDealerId, file.size));
       res.json({ images: imageUrls });
-    });
-  });
+    }
+  );
 
   app.post("/api/cars", authenticate, cooldownMiddleware("add_car", 10), (req: any, res) => {
     if (req.user.role !== 'dealer') return res.status(403).json({ error: "Only dealers can add cars" });
@@ -2009,46 +2305,56 @@ async function startServer() {
       return res.status(403).json({ error: "This feature is not available for your dealer type" });
     }
 
-    const { make, model, year, price, mileage, location, fuel_type, transmission, description, images, video_url } = req.body;
-    if (video_url && !isUploadedReelUrl(video_url)) {
+    const { video_url } = req.body || {};
+    if (video_url && !ownUploadedReel(video_url, dealer.id)) {
       return res.status(400).json({ error: "Invalid video" });
     }
-    // Dealers choose between the public states; 'hidden' is an admin moderation state.
-    const status = ["available", "reserved", "sold"].includes(req.body.status) ? req.body.status : "available";
-    
-    // Validation
-    if (!images || !Array.isArray(images) || images.length === 0) {
-      return res.status(400).json({ error: "At least 1 image is required" });
+    // Dealers choose between the public states; 'hidden' is an admin moderation
+    // state, and any other value falls back to "available" (unchanged contract).
+    const status = (CAR_STATUSES as readonly unknown[]).includes(req.body?.status) ? req.body.status : "available";
+
+    let fields;
+    try {
+      fields = validateCarFields(req.body);
+    } catch (e) {
+      if (e instanceof ValidationError) return res.status(400).json({ error: e.message });
+      throw e;
     }
-    if (images.length > 10) {
-      return res.status(400).json({ error: "Maximum 10 images allowed" });
-    }
-    if (!make || !model || !year || !price) {
-      return res.status(400).json({ error: "Required fields are missing" });
-    }
-
-    // Featured logic: luxury brands or price >= 5,000,000
-    const luxuryBrands = ["porsche", "ferrari", "lamborghini", "rolls-royce", "bentley", "aston martin", "mclaren", "maserati", "bugatti", "maybach"];
-    const isLuxuryBrand = luxuryBrands.includes(make.toLowerCase());
-    const isHighPrice = parseInt(price) >= 5000000;
-    const isFeatured = isLuxuryBrand || isHighPrice ? 1 : 0;
-
-    const result = db.prepare(`
-      INSERT INTO cars (dealer_id, make, model, year, price, mileage, location, fuel_type, transmission, description, images, status, featured)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(dealer.id, make, model, year, price, mileage, location, fuel_type || 'Petrol', transmission || 'Automatic', description, JSON.stringify(images || []), status || 'available', isFeatured);
-
-    logActivity("Dealer added car", req.user.id, `Dealer ${dealer.id} added ${make} ${model}`);
-
-    if (video_url) {
-      db.prepare("INSERT INTO reels (dealer_id, car_id, video_url, caption) VALUES (?, ?, ?, ?)").run(dealer.id, result.lastInsertRowid, video_url, `${make} ${model}`);
+    let resolved: { images: string[]; created: string[] };
+    try {
+      resolved = resolveImages(db, config.uploadsDir, mediaLimits, dealer.id, req.body.images, { folder: "cars" });
+    } catch (e) {
+      if (e instanceof MediaError) return res.status(e.status).json({ error: e.message });
+      throw e;
     }
 
-    if (SUBSCRIPTION_SYSTEM_ENABLED) {
-      db.prepare("UPDATE users SET monthly_car_count = monthly_car_count + 1 WHERE id = ?").run(req.user.id);
+    const isFeatured = isFeaturedListing(fields.make, fields.price);
+    let carId: number | bigint;
+    try {
+      carId = db.transaction(() => {
+        const result = db.prepare(`
+          INSERT INTO cars (dealer_id, make, model, year, price, mileage, location, fuel_type, transmission, description, images, status, featured)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          dealer.id, fields.make, fields.model, fields.year, fields.price, fields.mileage, fields.location,
+          fields.fuel_type || 'Petrol', fields.transmission || 'Automatic', fields.description,
+          JSON.stringify(resolved.images), status, isFeatured
+        );
+        if (video_url) {
+          db.prepare("INSERT INTO reels (dealer_id, car_id, video_url, caption) VALUES (?, ?, ?, ?)").run(dealer.id, result.lastInsertRowid, video_url, `${fields.make} ${fields.model}`);
+        }
+        if (SUBSCRIPTION_SYSTEM_ENABLED) {
+          db.prepare("UPDATE users SET monthly_car_count = monthly_car_count + 1 WHERE id = ?").run(req.user.id);
+        }
+        return result.lastInsertRowid;
+      })();
+    } catch (e) {
+      discardCreated(db, config.uploadsDir, resolved.created);
+      throw e;
     }
 
-    res.json({ success: true, id: result.lastInsertRowid });
+    logActivity("Dealer added car", req.user.id, `Dealer ${dealer.id} added ${fields.make} ${fields.model}`);
+    res.json({ success: true, id: carId });
   });
 
   app.get("/api/dealer/cars", authenticate, (req: any, res) => {
@@ -2334,73 +2640,66 @@ async function startServer() {
     if (req.user.role !== 'dealer') return res.status(403).json({ error: "Only dealers can edit cars" });
     
     const dealer = db.prepare("SELECT id, status FROM dealers WHERE user_id = ?").get(req.user.id) as any;
-    const car = db.prepare("SELECT dealer_id, status FROM cars WHERE id = ?").get(req.params.id) as any;
+    const car = db.prepare("SELECT dealer_id, status, images FROM cars WHERE id = ?").get(req.params.id) as any;
 
     if (!dealer) return res.status(404).json({ error: "Dealer profile not found" });
     if (!car) return res.status(404).json({ error: "Car not found" });
     if (car.dealer_id !== dealer.id) return res.status(403).json({ error: "Unauthorized to edit this car" });
     if (dealer.status !== 'active') return res.status(403).json({ error: "Your account is pending approval" });
 
-    const { make, model, year, price, mileage, location, fuel_type, transmission, description, images } = req.body;
     // A listing an admin has hidden stays hidden: editing it cannot republish it.
     const status = car.status === 'hidden'
       ? 'hidden'
-      : (["available", "reserved", "sold"].includes(req.body.status) ? req.body.status : "available");
-    
-    // Validation
-    if (!images || !Array.isArray(images) || images.length === 0) {
-      return res.status(400).json({ error: "At least 1 image is required" });
+      : ((CAR_STATUSES as readonly unknown[]).includes(req.body?.status) ? req.body.status : "available");
+
+    let fields;
+    try {
+      fields = validateCarFields(req.body);
+    } catch (e) {
+      if (e instanceof ValidationError) return res.status(400).json({ error: e.message });
+      throw e;
     }
-    if (images.length > 10) {
-      return res.status(400).json({ error: "Maximum 10 images allowed" });
-    }
-    if (!make || !model || !year || !price) {
-      return res.status(400).json({ error: "Required fields are missing" });
+    const previousImages = parseImageList(car.images);
+    let resolved: { images: string[]; created: string[] };
+    try {
+      resolved = resolveImages(db, config.uploadsDir, mediaLimits, dealer.id, req.body.images, { folder: "cars", existing: previousImages });
+    } catch (e) {
+      if (e instanceof MediaError) return res.status(e.status).json({ error: e.message });
+      throw e;
     }
 
-    // Featured logic: luxury brands or price >= 5,000,000
-    const luxuryBrands = ["porsche", "ferrari", "lamborghini", "rolls-royce", "bentley", "aston martin", "mclaren", "maserati", "bugatti", "maybach"];
-    const isLuxuryBrand = luxuryBrands.includes(make.toLowerCase());
-    const isHighPrice = parseInt(price) >= 5000000;
-    const isFeatured = isLuxuryBrand || isHighPrice ? 1 : 0;
-
-    db.prepare(`
-      UPDATE cars 
-      SET make = ?, model = ?, year = ?, price = ?, mileage = ?, location = ?, fuel_type = ?, transmission = ?, description = ?, images = ?, status = ?, featured = ?
-      WHERE id = ?
-    `).run(make, model, year, price, mileage, location, fuel_type, transmission, description, JSON.stringify(images), status || 'available', isFeatured, req.params.id);
+    try {
+      db.prepare(`
+        UPDATE cars
+        SET make = ?, model = ?, year = ?, price = ?, mileage = ?, location = ?, fuel_type = ?, transmission = ?, description = ?, images = ?, status = ?, featured = ?
+        WHERE id = ?
+      `).run(
+        fields.make, fields.model, fields.year, fields.price, fields.mileage, fields.location, fields.fuel_type,
+        fields.transmission, fields.description, JSON.stringify(resolved.images), status,
+        isFeaturedListing(fields.make, fields.price), req.params.id
+      );
+    } catch (e) {
+      discardCreated(db, config.uploadsDir, resolved.created);
+      throw e;
+    }
+    // Photos taken off the listing are deleted once nothing else uses them.
+    releaseFiles(db, config.uploadsDir, previousImages.filter((u) => !resolved.images.includes(u)));
 
     res.json({ success: true });
   });
 
   app.delete("/api/cars/:id", authenticate, (req: any, res) => {
-    console.log(`[DELETE] Attempting to delete car ID: ${req.params.id} by user: ${req.user.id}`);
     if (req.user.role !== 'dealer') return res.status(403).json({ error: "Only dealers can delete cars" });
-    
+
     const dealer = db.prepare("SELECT id FROM dealers WHERE user_id = ?").get(req.user.id) as any;
-    if (!dealer) {
-      console.log(`[DELETE] Dealer profile not found for user: ${req.user.id}`);
-      return res.status(404).json({ error: "Dealer profile not found" });
-    }
+    if (!dealer) return res.status(404).json({ error: "Dealer profile not found" });
 
     const car = db.prepare("SELECT dealer_id FROM cars WHERE id = ?").get(req.params.id) as any;
-    if (!car) {
-      console.log(`[DELETE] Car not found: ${req.params.id}`);
-      return res.status(404).json({ error: "Car not found" });
-    }
-    
-    if (car.dealer_id !== dealer.id) {
-      console.log(`[DELETE] Unauthorized delete attempt. Car dealer: ${car.dealer_id}, Request dealer: ${dealer.id}`);
-      return res.status(403).json({ error: "Unauthorized to delete this car" });
-    }
+    if (!car) return res.status(404).json({ error: "Car not found" });
+    if (car.dealer_id !== dealer.id) return res.status(403).json({ error: "Unauthorized to delete this car" });
 
     try {
-      db.prepare("DELETE FROM favorites WHERE car_id = ?").run(req.params.id);
-      db.prepare("DELETE FROM reel_likes WHERE reel_id IN (SELECT id FROM reels WHERE car_id = ?)").run(req.params.id);
-      db.prepare("DELETE FROM car_warranties WHERE car_id = ?").run(req.params.id);
-      db.prepare("DELETE FROM reels WHERE car_id = ?").run(req.params.id);
-      db.prepare("DELETE FROM cars WHERE id = ?").run(req.params.id);
-      console.log(`[DELETE] Successfully deleted car: ${req.params.id}`);
+      deleteCar(Number(req.params.id));
       res.json({ success: true });
     } catch (e) {
       console.error("[DELETE] Error deleting car:", e);
@@ -2441,11 +2740,7 @@ async function startServer() {
   app.delete("/api/admin/cars/:id", authenticate, isAdmin, (req: any, res) => {
     const car = db.prepare("SELECT make, model FROM cars WHERE id = ?").get(req.params.id) as any;
     if (car) {
-      db.prepare("DELETE FROM favorites WHERE car_id = ?").run(req.params.id);
-      db.prepare("DELETE FROM reel_likes WHERE reel_id IN (SELECT id FROM reels WHERE car_id = ?)").run(req.params.id);
-      db.prepare("DELETE FROM car_warranties WHERE car_id = ?").run(req.params.id);
-      db.prepare("DELETE FROM reels WHERE car_id = ?").run(req.params.id);
-      db.prepare("DELETE FROM cars WHERE id = ?").run(req.params.id);
+      deleteCar(Number(req.params.id));
       logActivity("Admin deleted car", req.user.id, `Admin deleted car: ${car.make} ${car.model} (ID: ${req.params.id})`);
       res.json({ success: true });
     } else {
@@ -2479,6 +2774,9 @@ async function startServer() {
     if (status) {
       query += " WHERE d.status = ?";
       params.push(status);
+    } else {
+      // Erased accounts are not managed any more.
+      query += " WHERE d.status != 'deleted'";
     }
 
     const dealers = db.prepare(query).all(...params);
@@ -2525,17 +2823,14 @@ async function startServer() {
   });
 
   app.delete("/api/admin/dealers/:id", authenticate, isAdmin, (req: any, res) => {
-    const dealer = db.prepare("SELECT name, user_id FROM dealers WHERE id = ?").get(req.params.id) as any;
-    if (dealer) {
-      db.prepare("DELETE FROM dealer_follows WHERE dealer_id = ?").run(req.params.id);
-      db.prepare("DELETE FROM cars WHERE dealer_id = ?").run(req.params.id);
-      db.prepare("DELETE FROM dealers WHERE id = ?").run(req.params.id);
-      db.prepare("DELETE FROM users WHERE id = ?").run(dealer.user_id);
-      logActivity("Admin deleted dealer", req.user.id, `Admin deleted dealer: ${dealer.name} (ID: ${req.params.id})`);
-      res.json({ success: true });
-    } else {
-      res.status(404).json({ error: "Dealer not found" });
-    }
+    const dealer = db.prepare("SELECT d.name, d.user_id, d.status, u.role FROM dealers d JOIN users u ON u.id = d.user_id WHERE d.id = ?").get(req.params.id) as any;
+    if (!dealer || dealer.status === 'deleted') return res.status(404).json({ error: "Dealer not found" });
+    if (dealer.role === 'super_admin') return res.status(400).json({ error: "Administrator accounts cannot be deleted" });
+    // The same erasure as a dealer deleting their own account: one transaction
+    // (all or nothing), listings hidden, personal data and media removed.
+    closeAccount(dealer.user_id);
+    logActivity("Admin deleted dealer", req.user.id, `Admin deleted dealer ID: ${req.params.id}`);
+    res.json({ success: true });
   });
 
   app.get("/api/admin/users", authenticate, isAdmin, (req, res) => {
@@ -2557,12 +2852,9 @@ async function startServer() {
     const target = db.prepare("SELECT id, role FROM users WHERE id = ?").get(req.params.id) as any;
     if (!target) return res.status(404).json({ error: "User not found" });
     if (target.role === 'super_admin') return res.status(400).json({ error: "Administrator accounts cannot be deleted" });
-    try {
-      db.prepare("DELETE FROM users WHERE id = ?").run(req.params.id);
-    } catch (e) {
-      // Other records (listings, activity, favorites) still reference this account.
-      return res.status(409).json({ error: "This account has related records and cannot be deleted. Ban it instead." });
-    }
+    // Erased and closed rather than removed: activity, reports and orders keep
+    // pointing at the (now anonymous) row, so nothing else breaks.
+    closeAccount(target.id);
     logActivity("Admin deleted user", req.user.id, `Admin deleted user ID: ${req.params.id}`);
     res.json({ success: true });
   });
@@ -2583,21 +2875,20 @@ async function startServer() {
     return typeof value === "string" && /^\/uploads\/reels\/[A-Za-z0-9._-]+$/.test(value);
   }
 
-  app.post("/api/reels/upload", authenticate, (req: any, res) => {
-    upload.single("video")(req, res, (err) => {
-      if (err instanceof multer.MulterError) {
-        return res.status(400).json({ error: `Multer error: ${err.message}` });
-      } else if (err) {
-        return res.status(400).json({ error: err.message });
-      }
-
-      if (req.user.role !== 'dealer') return res.status(403).json({ error: "Only dealers can upload reels" });
+  // The role, showroom status, quota and free space are checked before a
+  // single byte is stored (mediaGate); a refused or failed upload leaves no file.
+  app.post(
+    "/api/reels/upload",
+    authenticate,
+    mediaGate,
+    receiveFiles(upload.single("video"), (head) => looksLikeVideo(head), "Only .mp4 and .mov videos are allowed"),
+    (req: any, res) => {
       if (!req.file) return res.status(400).json({ error: "No video file uploaded" });
-      
       const videoUrl = `/uploads/reels/${req.file.filename}`;
+      recordFile(db, videoUrl, req.mediaDealerId, req.file.size);
       res.json({ video_url: videoUrl });
-    });
-  });
+    }
+  );
 
   app.get("/api/reels", (req: any, res) => {
     const authHeader = req.headers.authorization;
@@ -2630,7 +2921,7 @@ async function startServer() {
     if (dealer.status !== 'active') return res.status(403).json({ error: "Your account is pending approval" });
 
     const { video_url, caption, car_id } = req.body || {};
-    if (!isUploadedReelUrl(video_url)) return res.status(400).json({ error: "Invalid video" });
+    if (!ownUploadedReel(video_url, dealer.id)) return res.status(400).json({ error: "Invalid video" });
     if (car_id) {
       const car = db.prepare("SELECT id FROM cars WHERE id = ? AND dealer_id = ?").get(car_id, dealer.id);
       if (!car) return res.status(404).json({ error: "Car not found for this dealer" });
@@ -2664,13 +2955,12 @@ async function startServer() {
     if (!reel) return res.status(404).json({ error: "Reel not found" });
     if (reel.dealer_id !== dealer.id) return res.status(403).json({ error: "Unauthorized to delete this reel" });
 
-    db.prepare("DELETE FROM reel_likes WHERE reel_id = ?").run(reel.id);
-    db.prepare("DELETE FROM reels WHERE id = ?").run(reel.id);
+    db.transaction(() => {
+      db.prepare("DELETE FROM reel_likes WHERE reel_id = ?").run(reel.id);
+      db.prepare("DELETE FROM reels WHERE id = ?").run(reel.id);
+    })();
     // Remove the file too, unless another reel still uses it.
-    const stillUsed = db.prepare("SELECT 1 FROM reels WHERE video_url = ? LIMIT 1").get(reel.video_url);
-    if (!stillUsed && isUploadedReelUrl(reel.video_url)) {
-      fs.promises.unlink(path.join(config.uploadsDir, "reels", path.basename(reel.video_url))).catch(() => {});
-    }
+    releaseFiles(db, config.uploadsDir, [reel.video_url]);
     res.json({ success: true });
   });
 
@@ -2699,6 +2989,12 @@ async function startServer() {
   // WhatsApp Cooldown
   app.post("/api/contact/whatsapp-click", cooldownMiddleware("whatsapp_click", 5), (req, res) => {
     res.json({ success: true });
+  });
+
+  // An API route or uploaded file that does not exist is a JSON 404, never the
+  // website's index page with status 200.
+  app.use(["/api", "/uploads"], (req, res) => {
+    res.status(404).json({ error: "Not found" });
   });
 
   // Vite middleware for development

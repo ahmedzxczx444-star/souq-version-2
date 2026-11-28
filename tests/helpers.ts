@@ -162,6 +162,33 @@ export function withDb<T>(server: { dbPath: string }, fn: (db: Database.Database
 
 let fixtureCounter = 0;
 
+/** The start of a real MP4 file (an ISO "ftyp" box), which the reel upload checks for. */
+export const MP4_BYTES = Buffer.concat([
+  Buffer.from([0x00, 0x00, 0x00, 0x18]),
+  Buffer.from("ftypmp42", "ascii"),
+  Buffer.from([0x00, 0x00, 0x00, 0x00]),
+  Buffer.from("mp42isom", "ascii"),
+  Buffer.alloc(64),
+]);
+
+/** 1x1 PNG. */
+export const PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64"
+);
+
+/**
+ * A photo already present in the server's uploads folder, as if uploaded
+ * before upload ownership was recorded; listings may reference it.
+ */
+export function placedImage(server: { dir: string }): string {
+  const name = `fixture-${++fixtureCounter}-${crypto.randomBytes(3).toString("hex")}.png`;
+  const dir = path.join(server.dir, "uploads", "cars");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name), PNG_BYTES);
+  return `/uploads/cars/${name}`;
+}
+
 export function createUser(
   server: { dbPath: string },
   options: { role?: string; verified?: number; password?: string } = {}

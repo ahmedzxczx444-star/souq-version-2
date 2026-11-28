@@ -5,12 +5,15 @@ import { Type } from "@google/genai";
 import { resolveDealerContext, dealerTypeError } from "./dealerContext";
 import { searchParts } from "../ai/partsSearchEngine";
 import { recognizePartImage, recognizeBarcode, parseDataUrl } from "../ai/partsRecognition";
+import { discardCreated, MediaError, MediaLimits, releaseFiles, resolveImages } from "../services/media";
 
 interface Deps {
   db: Database.Database;
   authenticate: (req: any, res: any, next: any) => void;
   genAI: GoogleGenAI | null;
   cooldownMiddleware: (actionName: string, seconds: number) => (req: any, res: any, next: any) => void;
+  /** Where uploaded files live and the storage limits (services/media.ts). */
+  media: { uploadsDir: string; limits: MediaLimits };
 }
 
 const PART_NUMBER_LOOKUP_SCHEMA = {
@@ -53,7 +56,7 @@ function parsePartRow(p: any) {
 /** Part states set by moderation or account deletion, which a dealer cannot change. */
 const MODERATED = ["hidden", "deleted"];
 
-export function createPartsRouter({ db, authenticate, genAI, cooldownMiddleware }: Deps) {
+export function createPartsRouter({ db, authenticate, genAI, cooldownMiddleware, media }: Deps) {
   const router = express.Router();
 
   const getCompatibility = (partId: number) =>
@@ -81,6 +84,27 @@ export function createPartsRouter({ db, authenticate, genAI, cooldownMiddleware 
       db.prepare(
         "INSERT INTO part_number_catalog (part_number, manufacturer, name, category, compatible_json, source) VALUES (?, ?, ?, ?, ?, 'dealer_confirmed')"
       ).run(normalized, data.manufacturer || null, data.name || null, data.category || null, compatibleJson);
+    }
+  };
+
+  const imageList = (value: unknown): string[] => {
+    try { const v = JSON.parse(String(value || "[]")); return Array.isArray(v) ? v.filter((x) => typeof x === "string") : []; } catch { return []; }
+  };
+
+  /**
+   * The photos a part will store (services/media.ts resolveImages): photos
+   * already on the part, this dealer's uploads, or inline images stored as
+   * files. Sends the error itself and returns null when they are not valid.
+   */
+  const partImages = (res: any, dealerId: number, input: unknown, existing: string[]) => {
+    try {
+      return resolveImages(db, media.uploadsDir, media.limits, dealerId, input, { folder: "parts", existing, min: 0 });
+    } catch (e) {
+      if (e instanceof MediaError) {
+        res.status(e.status).json({ error: e.message });
+        return null;
+      }
+      throw e;
     }
   };
 
@@ -116,24 +140,35 @@ export function createPartsRouter({ db, authenticate, genAI, cooldownMiddleware 
     if (!ctx) return;
 
     const { name, part_number, manufacturer, category, part_subtype, condition_status, images, price, status, delivery_supported, compatibility } = req.body || {};
-    if (!name) return res.status(400).json({ error: "name is required" });
-    if (images && (!Array.isArray(images) || images.length > 10)) return res.status(400).json({ error: "images must be an array of up to 10 items" });
+    if (!name || typeof name !== "string") return res.status(400).json({ error: "name is required" });
+    if (images !== undefined && images !== null && (!Array.isArray(images) || images.length > 10)) return res.status(400).json({ error: "images must be an array of up to 10 items" });
+    const photos = partImages(res, ctx.dealerId, images ?? [], []);
+    if (!photos) return;
 
-    const result = db
-      .prepare(
-        `INSERT INTO parts (dealer_id, name, part_number, manufacturer, category, part_subtype, condition_status, images, price, status, delivery_supported)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        ctx.dealerId, name, part_number || null, manufacturer || null, category || null, part_subtype || null,
-        condition_status || null, JSON.stringify(images || []), price ? Number(price) : null,
-        status === "unavailable" ? "unavailable" : "available", delivery_supported ? 1 : 0
-      );
+    let partId: number;
+    try {
+      partId = db.transaction(() => {
+        const result = db
+          .prepare(
+            `INSERT INTO parts (dealer_id, name, part_number, manufacturer, category, part_subtype, condition_status, images, price, status, delivery_supported)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            ctx.dealerId, name, part_number || null, manufacturer || null, category || null, part_subtype || null,
+            condition_status || null, JSON.stringify(photos.images), price ? Number(price) : null,
+            status === "unavailable" ? "unavailable" : "available", delivery_supported ? 1 : 0
+          );
 
-    const partId = result.lastInsertRowid as number;
-    if (Array.isArray(compatibility) && compatibility.length > 0) {
-      setCompatibility(partId, compatibility);
-      if (part_number) upsertCatalog(part_number, { manufacturer, name, category, compatibility });
+        const id = result.lastInsertRowid as number;
+        if (Array.isArray(compatibility) && compatibility.length > 0) {
+          setCompatibility(id, compatibility);
+          if (part_number) upsertCatalog(part_number, { manufacturer, name, category, compatibility });
+        }
+        return id;
+      })();
+    } catch (e) {
+      discardCreated(db, media.uploadsDir, photos.created);
+      throw e;
     }
 
     res.json({ success: true, id: partId });
@@ -164,24 +199,37 @@ export function createPartsRouter({ db, authenticate, genAI, cooldownMiddleware 
     if (!part) return res.status(404).json({ error: "Part not found" });
 
     const { name, part_number, manufacturer, category, part_subtype, condition_status, images, price, status, delivery_supported, compatibility } = req.body || {};
-    db.prepare(
-      `UPDATE parts SET name = ?, part_number = ?, manufacturer = ?, category = ?, part_subtype = ?, condition_status = ?,
-       images = ?, price = ?, status = ?, delivery_supported = ? WHERE id = ?`
-    ).run(
-      name ?? part.name, part_number ?? part.part_number, manufacturer ?? part.manufacturer,
-      category ?? part.category, part_subtype ?? part.part_subtype, condition_status ?? part.condition_status,
-      images ? JSON.stringify(images) : part.images, price !== undefined ? (price ? Number(price) : null) : part.price,
-      // 'hidden' (admin moderation) and 'deleted' (account deletion) are not the dealer's to undo.
-      MODERATED.includes(part.status) ? part.status : status === "unavailable" || status === "available" ? status : part.status,
-      delivery_supported !== undefined ? (delivery_supported ? 1 : 0) : part.delivery_supported,
-      req.params.id
-    );
+    if (images !== undefined && images !== null && (!Array.isArray(images) || images.length > 10)) return res.status(400).json({ error: "images must be an array of up to 10 items" });
+    const previousImages = imageList(part.images);
+    const photos = images ? partImages(res, ctx.dealerId, images, previousImages) : { images: previousImages, created: [] as string[] };
+    if (!photos) return;
 
-    if (Array.isArray(compatibility)) {
-      setCompatibility(Number(req.params.id), compatibility);
-      const pn = part_number ?? part.part_number;
-      if (pn) upsertCatalog(pn, { manufacturer: manufacturer ?? part.manufacturer, name: name ?? part.name, category: category ?? part.category, compatibility });
+    try {
+      db.transaction(() => {
+        db.prepare(
+          `UPDATE parts SET name = ?, part_number = ?, manufacturer = ?, category = ?, part_subtype = ?, condition_status = ?,
+           images = ?, price = ?, status = ?, delivery_supported = ? WHERE id = ?`
+        ).run(
+          name ?? part.name, part_number ?? part.part_number, manufacturer ?? part.manufacturer,
+          category ?? part.category, part_subtype ?? part.part_subtype, condition_status ?? part.condition_status,
+          images ? JSON.stringify(photos.images) : part.images, price !== undefined ? (price ? Number(price) : null) : part.price,
+          // 'hidden' (admin moderation) and 'deleted' (account deletion) are not the dealer's to undo.
+          MODERATED.includes(part.status) ? part.status : status === "unavailable" || status === "available" ? status : part.status,
+          delivery_supported !== undefined ? (delivery_supported ? 1 : 0) : part.delivery_supported,
+          req.params.id
+        );
+
+        if (Array.isArray(compatibility)) {
+          setCompatibility(Number(req.params.id), compatibility);
+          const pn = part_number ?? part.part_number;
+          if (pn) upsertCatalog(pn, { manufacturer: manufacturer ?? part.manufacturer, name: name ?? part.name, category: category ?? part.category, compatibility });
+        }
+      })();
+    } catch (e) {
+      discardCreated(db, media.uploadsDir, photos.created);
+      throw e;
     }
+    releaseFiles(db, media.uploadsDir, previousImages.filter((u) => !photos.images.includes(u)));
 
     res.json({ success: true });
   });
@@ -201,7 +249,7 @@ export function createPartsRouter({ db, authenticate, genAI, cooldownMiddleware 
   router.delete("/:id", authenticate, (req: any, res) => {
     const ctx = requireDealer(req, res);
     if (!ctx) return;
-    const part = db.prepare("SELECT id FROM parts WHERE id = ? AND dealer_id = ?").get(req.params.id, ctx.dealerId);
+    const part = db.prepare("SELECT id, images FROM parts WHERE id = ? AND dealer_id = ?").get(req.params.id, ctx.dealerId) as any;
     if (!part) return res.status(404).json({ error: "Part not found" });
 
     const hasOrders = db.prepare("SELECT 1 FROM order_items WHERE part_id = ? LIMIT 1").get(req.params.id);
@@ -209,8 +257,11 @@ export function createPartsRouter({ db, authenticate, genAI, cooldownMiddleware 
       return res.status(409).json({ error: "This part has existing orders and can't be deleted - mark it unavailable instead" });
     }
 
-    db.prepare("DELETE FROM part_compatibility WHERE part_id = ?").run(req.params.id);
-    db.prepare("DELETE FROM parts WHERE id = ?").run(req.params.id);
+    db.transaction(() => {
+      db.prepare("DELETE FROM part_compatibility WHERE part_id = ?").run(req.params.id);
+      db.prepare("DELETE FROM parts WHERE id = ?").run(req.params.id);
+    })();
+    releaseFiles(db, media.uploadsDir, imageList(part.images));
     res.json({ success: true });
   });
 

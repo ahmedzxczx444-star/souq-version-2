@@ -337,6 +337,15 @@ void main() {
     });
   });
 
+  test('photos are resized and re-encoded at pick time, to stay under the server limit', () {
+    // The picker returns JPEG at quality 85, at most 2048 px on the long side:
+    // 2048 x 2048 x 3 bytes uncompressed is 12 MB; JPEG at this quality is far
+    // below the 5 MB the server accepts per photo.
+    expect(DeviceMediaPicker.photoMaxSide, 2048);
+    expect(DeviceMediaPicker.photoQuality, inInclusiveRange(70, 90));
+    expect(UploadRules.maxPhotoBytes, 5 * 1024 * 1024, reason: 'matches MAX_IMAGE_BYTES in services/media.ts');
+  });
+
   group('models and request bodies', () {
     test('DealerAccount and PartItem parse backend rows', () {
       final dealer = DealerAccount.fromJson({

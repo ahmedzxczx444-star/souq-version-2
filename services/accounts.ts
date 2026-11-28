@@ -21,6 +21,17 @@ export function accountBlockReason(db: Database.Database, user: { id: number; ro
   return null;
 }
 
+/**
+ * Whether "forgot password" may reset this account by an emailed code.
+ * Administrators are excluded: their address may sit on a domain the owner
+ * does not control, and an emailed code would then hand over the whole site.
+ * An administrator's password is reset only from the server configuration
+ * (ADMIN_PASSWORD with ADMIN_PASSWORD_FORCE_RESET), never from the internet.
+ */
+export function selfServiceResetAllowed(user: { role?: string } | undefined | null): boolean {
+  return Boolean(user) && user!.role !== "super_admin";
+}
+
 /** Invalidates every token already issued to this user. */
 export function bumpTokenVersion(db: Database.Database, userId: number | string) {
   db.prepare("UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id = ?").run(userId);

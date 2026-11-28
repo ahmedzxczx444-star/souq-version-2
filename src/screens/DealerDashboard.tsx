@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronLeft, Plus, Edit2, Trash2, User, Mail, Shield, Loader2, Car as CarIcon, Phone, MapPin, MessageCircle, Image as ImageIcon, Zap } from "lucide-react";
 import { api } from "../services/api";
+import { uploadImages } from "../services/imageUpload";
 import { subscriptionsEnabled } from "../constants/config";
 import { PromoteButton } from "../components/PromoteButton";
 import { Car, User as UserType, Dealer } from "../types";
@@ -360,14 +361,16 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
                           type="file" 
                           accept="image/*" 
                           className="hidden" 
-                          onChange={(e) => {
+                          onChange={async (e) => {
                             const file = e.target.files?.[0];
-                            if (file) {
-                              const reader = new FileReader();
-                              reader.onloadend = () => {
-                                setDealerProfile({ ...dealerProfile, logo: reader.result as string });
-                              };
-                              reader.readAsDataURL(file);
+                            e.target.value = "";
+                            if (!file) return;
+                            // Uploaded right away; the profile stores the logo's path.
+                            try {
+                              const [logo] = await uploadImages([file]);
+                              setDealerProfile({ ...dealerProfile, logo });
+                            } catch (err: any) {
+                              alert(err.message || "فشل رفع الشعار");
                             }
                           }}
                         />
