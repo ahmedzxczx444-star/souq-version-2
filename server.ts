@@ -52,6 +52,7 @@ import {
   uploadedPath,
 } from "./services/media";
 import { CAR_STATUSES, validateCarFields, ValidationError } from "./services/validation";
+import { parseImageList, presentCar, presentDealer } from "./services/carView";
 import {
   accountBlockReason,
   bootstrapAccounts,
@@ -992,16 +993,6 @@ async function startServer() {
   const LUXURY_BRANDS = ["porsche", "ferrari", "lamborghini", "rolls-royce", "bentley", "aston martin", "mclaren", "maserati", "bugatti", "maybach"];
   const isFeaturedListing = (make: string, price: number) => (LUXURY_BRANDS.includes(make.toLowerCase()) || price >= 5000000 ? 1 : 0);
 
-  const parseImageList = (value: unknown): string[] => {
-    if (typeof value !== "string" || !value) return [];
-    try {
-      const parsed = JSON.parse(value);
-      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
-    } catch {
-      return [];
-    }
-  };
-
   /** A reel video this server stored, uploaded by this dealer (or recorded before uploads had owners). */
   const ownUploadedReel = (url: unknown, dealerId: number): url is string => {
     if (!isUploadedReelUrl(url)) return false;
@@ -1114,15 +1105,7 @@ async function startServer() {
         cars.createdAt DESC,
         cars.views DESC
     `).all(SUBSCRIPTION_SYSTEM_ENABLED ? 1 : 0, SUBSCRIPTION_SYSTEM_ENABLED ? 1 : 0);
-    return cars.map((c: any) => {
-      let images = [];
-      try {
-        images = c.images ? JSON.parse(c.images) : [];
-      } catch (e) {
-        console.error("Failed to parse images for car", c.id);
-      }
-      return { ...c, images, featured: !!c.featured };
-    });
+    return cars.map((c: any) => ({ ...presentCar(c), featured: !!c.featured }));
   };
 
   // API Routes
@@ -1150,13 +1133,7 @@ async function startServer() {
       console.error("Failed to increment views:", e);
     }
 
-    let images = [];
-    try {
-      images = car.images ? JSON.parse(car.images) : [];
-    } catch (e) {
-      console.error("Failed to parse images for car", car.id);
-    }
-    res.json({ ...car, images, featured: !!car.featured });
+    res.json({ ...presentCar(car), featured: !!car.featured });
   });
 
   // Arabic-aware search: typo tolerant, understands price/city/transmission/fuel/body-type
@@ -1633,7 +1610,7 @@ async function startServer() {
       `).all();
       
       return res.json(dealers.map((d: any) => ({
-        ...d,
+        ...presentDealer(d),
         rating: d.avg_rating || d.rating || 0, // Fallback to legacy rating if no new ratings
         reviews_count: d.reviews_count || 0
       })));
@@ -1648,7 +1625,7 @@ async function startServer() {
 
     const dealers = db.prepare(query).all(...params);
     res.json(dealers.map((d: any) => ({
-      ...d,
+      ...presentDealer(d),
       rating: db.prepare("SELECT AVG(rating_value) as avg FROM dealer_ratings WHERE dealer_id = ?").get(d.id)?.avg || d.rating || 0,
       reviews_count: db.prepare("SELECT COUNT(*) as count FROM dealer_ratings WHERE dealer_id = ?").get(d.id)?.count || 0
     })));
@@ -1670,18 +1647,10 @@ async function startServer() {
     if (!dealer || dealer.status !== 'active') return res.status(404).json({ error: "Dealer not found" });
     
     res.json({ 
-      ...dealer, 
+      ...presentDealer(dealer), 
       rating: dealer.avg_rating || dealer.rating || 0,
       reviews_count: dealer.reviews_count_new || 0,
-      cars: cars.map((c: any) => {
-        let images = [];
-        try {
-          images = c.images ? JSON.parse(c.images) : [];
-        } catch (e) {
-          console.error("Failed to parse images for car", c.id);
-        }
-        return { ...c, images };
-      }),
+      cars: cars.map(presentCar),
       branches: branches
     });
   });
@@ -1731,6 +1700,11 @@ async function startServer() {
     if (req.user.role !== 'dealer') return res.status(403).json({ error: "Only dealers can access this" });
     const { name, logo, description, location, phone, whatsapp_number, address, map_location_link, branches } = req.body;
 
+    // A showroom always has a name: a request without one must not erase it.
+    if (typeof name !== "string" || !name.trim()) {
+      return res.status(400).json({ error: "Showroom name is required" });
+    }
+
     if (!isValidEgyptE164(phone)) {
       return res.status(400).json({ error: "Invalid phone number format" });
     }
@@ -1765,7 +1739,7 @@ async function startServer() {
           UPDATE dealers
           SET name = ?, logo = ?, description = ?, location = ?, phone = ?, whatsapp_number = ?, address = ?, map_location_link = ?
           WHERE user_id = ?
-        `).run(name, resolvedLogo.logo, description, location, phone, whatsapp_number, address, map_location_link, req.user.id);
+        `).run(name.trim(), resolvedLogo.logo, description, location, phone, whatsapp_number, address, map_location_link, req.user.id);
 
         if (Array.isArray(branches)) {
           // Cars and staff assigned to a replaced branch become unassigned.
@@ -1797,15 +1771,7 @@ async function startServer() {
       JOIN dealers ON cars.dealer_id = dealers.id
       WHERE favorites.user_id = ? AND cars.status != 'hidden' AND dealers.status = 'active'
     `).all(req.user.id);
-    res.json(favorites.map((c: any) => {
-      let images = [];
-      try {
-        images = c.images ? JSON.parse(c.images) : [];
-      } catch (e) {
-        console.error("Failed to parse images for car", c.id);
-      }
-      return { ...c, images };
-    }));
+    res.json(favorites.map(presentCar));
   });
 
   app.post("/api/favorites/:carId", authenticate, (req: any, res) => {
@@ -1876,7 +1842,9 @@ async function startServer() {
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const escapedName = validator.escape(name);
+    // Stored as typed: React and Flutter escape text when they show it, so escaping
+    // it here as well showed "&amp;" and "&#x2F;" in showroom names and addresses.
+    const plainName = String(name).trim();
 
     try {
       // A pending (unverified) registration for this email is not a conflict — refresh
@@ -1891,7 +1859,7 @@ async function startServer() {
         userId = existingUser.id;
         db.prepare("UPDATE users SET password = ?, name = ?, role = ?, terms_accepted_at = CURRENT_TIMESTAMP, terms_version = ? WHERE id = ?").run(
           hashedPassword,
-          escapedName,
+          plainName,
           role || 'user',
           LEGAL_TERMS_VERSION,
           userId
@@ -1902,7 +1870,7 @@ async function startServer() {
         ).run(
           email,
           hashedPassword,
-          escapedName,
+          plainName,
           role || 'user',
           LEGAL_TERMS_VERSION
         );
@@ -1917,19 +1885,19 @@ async function startServer() {
         const resolvedDealerCategory = dealer_category || 'single';
 
         // The default avatar first; an uploaded logo replaces it below once the dealer row exists.
-        const defaultLogo = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(escapedName)}`;
+        const defaultLogo = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(plainName)}`;
         const existingDealer = db.prepare("SELECT id, logo FROM dealers WHERE user_id = ?").get(userId) as any;
         if (existingDealer) {
           db.prepare(`
             UPDATE dealers SET name = ?, logo = ?, phone = ?, whatsapp_number = ?, branches_count = ?, address = ?, latitude = ?, longitude = ?, business_type = ?, dealer_category = ?
             WHERE id = ?
           `).run(
-            escapedName,
+            plainName,
             defaultLogo,
-            validator.escape(phone || ''),
-            validator.escape(whatsapp_number || ''),
+            phone || '',
+            whatsapp_number || '',
             branches_count || 1,
-            validator.escape(address || ''),
+            String(address || '').trim(),
             latitude || null,
             longitude || null,
             resolvedBusinessType,
@@ -1942,12 +1910,12 @@ async function startServer() {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             userId,
-            escapedName,
+            plainName,
             defaultLogo,
-            validator.escape(phone || ''),
-            validator.escape(whatsapp_number || ''),
+            phone || '',
+            whatsapp_number || '',
             branches_count || 1,
-            validator.escape(address || ''),
+            String(address || '').trim(),
             latitude || null,
             longitude || null,
             5.0,
@@ -1968,7 +1936,7 @@ async function startServer() {
         }
       }
 
-      const otpResult = await sendOtp(email, "register", req.ip, escapedName);
+      const otpResult = await sendOtp(email, "register", req.ip, plainName);
       if (!otpResult.success) {
         return res.status(429).json({ error: otpResult.error });
       }
@@ -2364,15 +2332,7 @@ async function startServer() {
     if (!dealer) return res.status(404).json({ error: "Dealer profile not found" });
 
     const cars = db.prepare("SELECT * FROM cars WHERE dealer_id = ? ORDER BY id DESC").all(dealer.id);
-    res.json(cars.map((c: any) => {
-      let images = [];
-      try {
-        images = c.images ? JSON.parse(c.images) : [];
-      } catch (e) {
-        console.error("Failed to parse images for car", c.id);
-      }
-      return { ...c, images, featured: !!c.featured };
-    }));
+    res.json(cars.map((c: any) => ({ ...presentCar(c), featured: !!c.featured })));
   });
 
   // Dealer Statistics
@@ -2640,7 +2600,7 @@ async function startServer() {
     if (req.user.role !== 'dealer') return res.status(403).json({ error: "Only dealers can edit cars" });
     
     const dealer = db.prepare("SELECT id, status FROM dealers WHERE user_id = ?").get(req.user.id) as any;
-    const car = db.prepare("SELECT dealer_id, status, images FROM cars WHERE id = ?").get(req.params.id) as any;
+    const car = db.prepare("SELECT dealer_id, status, images, fuel_type, transmission FROM cars WHERE id = ?").get(req.params.id) as any;
 
     if (!dealer) return res.status(404).json({ error: "Dealer profile not found" });
     if (!car) return res.status(404).json({ error: "Car not found" });
@@ -2674,9 +2634,9 @@ async function startServer() {
         SET make = ?, model = ?, year = ?, price = ?, mileage = ?, location = ?, fuel_type = ?, transmission = ?, description = ?, images = ?, status = ?, featured = ?
         WHERE id = ?
       `).run(
-        fields.make, fields.model, fields.year, fields.price, fields.mileage, fields.location, fields.fuel_type,
-        fields.transmission, fields.description, JSON.stringify(resolved.images), status,
-        isFeaturedListing(fields.make, fields.price), req.params.id
+        fields.make, fields.model, fields.year, fields.price, fields.mileage, fields.location,
+        fields.fuel_type || car.fuel_type || 'Petrol', fields.transmission || car.transmission || 'Automatic', fields.description,
+        JSON.stringify(resolved.images), status, isFeaturedListing(fields.make, fields.price), req.params.id
       );
     } catch (e) {
       discardCreated(db, config.uploadsDir, resolved.created);
@@ -2726,15 +2686,7 @@ async function startServer() {
       JOIN dealers ON cars.dealer_id = dealers.id
       ORDER BY cars.createdAt DESC
     `).all();
-    res.json(cars.map((c: any) => {
-      let images = [];
-      try {
-        images = c.images ? JSON.parse(c.images) : [];
-      } catch (e) {
-        console.error("Failed to parse images for car", c.id);
-      }
-      return { ...c, images };
-    }));
+    res.json(cars.map(presentCar));
   });
 
   app.delete("/api/admin/cars/:id", authenticate, isAdmin, (req: any, res) => {
@@ -2779,8 +2731,8 @@ async function startServer() {
       query += " WHERE d.status != 'deleted'";
     }
 
-    const dealers = db.prepare(query).all(...params);
-    res.json(dealers);
+    const dealers = db.prepare(query).all(...params) as any[];
+    res.json(dealers.map(presentDealer));
   });
 
   app.put("/api/admin/dealers/:id/approve", authenticate, isAdmin, (req: any, res) => {
@@ -2909,8 +2861,8 @@ async function startServer() {
       LEFT JOIN cars c ON r.car_id = c.id
       WHERE d.status = 'active' AND (r.car_id IS NULL OR c.status IS NULL OR c.status != 'hidden')
       ORDER BY r.created_at DESC
-    `).all(userId);
-    res.json(reels);
+    `).all(userId) as any[];
+    res.json(reels.map((r) => ({ ...r, caption: r.caption ?? "" })));
   });
 
   app.post("/api/reels", authenticate, (req: any, res) => {
@@ -2930,7 +2882,7 @@ async function startServer() {
     const result = db.prepare(`
       INSERT INTO reels (dealer_id, video_url, caption, car_id)
       VALUES (?, ?, ?, ?)
-    `).run(dealer.id, video_url, typeof caption === "string" ? caption.slice(0, 500) : null, car_id || null);
+    `).run(dealer.id, video_url, typeof caption === "string" ? caption.slice(0, 500) : "", car_id || null);
 
     res.json({ id: result.lastInsertRowid });
   });

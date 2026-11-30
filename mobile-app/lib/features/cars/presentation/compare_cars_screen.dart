@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/l10n/listing_strings.dart';
 import '../../../core/l10n/market_strings.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/car.dart';
@@ -55,11 +56,12 @@ class CompareCarsScreen extends ConsumerWidget {
                   _CompareRow(
                     label: strings.mileage,
                     cars: cars,
-                    cell: (c) => '${_number.format(c.mileage)} ${strings.km}',
-                    best: _best(cars, (c) => c.mileage, lowest: true),
+                    cell: (c) => strings.mileageLabel(c.mileage, _number),
+                    // A car without a mileage cannot win or lose this row.
+                    best: cars.any((c) => c.mileage == null) ? null : _best(cars, (c) => c.mileage!, lowest: true),
                   ),
-                  _CompareRow(label: strings.fuel, cars: cars, cell: (c) => c.fuelType),
-                  _CompareRow(label: strings.gearbox, cars: cars, cell: (c) => c.transmission),
+                  _CompareRow(label: strings.fuel, cars: cars, cell: (c) => strings.fuelLabel(c.fuelType)),
+                  _CompareRow(label: strings.gearbox, cars: cars, cell: (c) => strings.transmissionValueLabel(c.transmission)),
                   _CompareRow(label: strings.location, cars: cars, cell: (c) => c.location),
                   _CompareRow(label: strings.dealer, cars: cars, cell: (c) => c.dealerName ?? '-'),
                 ],

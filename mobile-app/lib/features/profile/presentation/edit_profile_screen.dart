@@ -11,6 +11,7 @@ import '../../../core/utils/phone_utils.dart';
 import '../../../shared/models/user.dart';
 import '../../../shared/providers/auth_provider.dart';
 import '../../../shared/providers/language_provider.dart';
+import '../../cars/presentation/home_screen.dart' show homeDataProvider;
 import '../../dealers/data/dealer_account.dart';
 import '../../dealers/data/dealer_tools_repository.dart';
 import '../../dealers/presentation/manage/dealer_widgets.dart';
@@ -160,6 +161,7 @@ class _DealerProfileFormState extends ConsumerState<_DealerProfileForm> {
           ],
       });
       ref.invalidate(dealerAccountProvider);
+      ref.invalidate(homeDataProvider); // shows the showroom's name and logo
       if (!mounted) return;
       showMessage(context, strings.saved);
       context.canPop() ? context.pop() : context.go('/dealer-dashboard');

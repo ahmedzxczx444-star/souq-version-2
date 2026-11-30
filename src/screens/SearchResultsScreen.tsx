@@ -3,6 +3,7 @@ import { ChevronLeft, Search, Loader2 } from "lucide-react";
 import { Car, User } from "../types";
 import { api } from "../services/api";
 import { CarCard } from "../components/CarCard";
+import { ErrorState } from "../components/ErrorState";
 import { motion } from "motion/react";
 
 interface SearchResultsScreenProps {
@@ -27,22 +28,24 @@ export const SearchResultsScreen: React.FC<SearchResultsScreenProps> = ({
   const [cars, setCars] = useState<Car[]>([]);
   const [loading, setLoading] = useState(true);
   const [noExactMatch, setNoExactMatch] = useState(false);
+  const [error, setError] = useState("");
+
+  const fetchResults = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await api.search.query(query);
+      setCars(data.results);
+      setNoExactMatch(data.noExactMatch);
+    } catch (e) {
+      setCars([]);
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    const fetchResults = async () => {
-      setLoading(true);
-      try {
-        const data = await api.search.query(query);
-        setCars(data.results);
-        setNoExactMatch(data.noExactMatch);
-      } catch (error) {
-        console.error("Failed to fetch search results:", error);
-        setCars([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-
     fetchResults();
   }, [query]);
 
@@ -65,6 +68,8 @@ export const SearchResultsScreen: React.FC<SearchResultsScreenProps> = ({
             <Loader2 className="animate-spin text-emerald-500" size={32} />
             <p className="text-sm font-bold text-gray-400">جاري البحث...</p>
           </div>
+        ) : error ? (
+          <ErrorState message={error} retryLabel={t.retry} onRetry={fetchResults} />
         ) : cars.length > 0 ? (
           <div className="space-y-6">
             <div className="flex items-center gap-2 mb-2">

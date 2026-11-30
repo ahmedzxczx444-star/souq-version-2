@@ -39,5 +39,6 @@ class Dealer with _$Dealer {
     @JsonKey(name: 'delivery_supported', fromJson: flexibleBoolOrNull) bool? deliverySupported,
   }) = _Dealer;
 
-  factory Dealer.fromJson(Map<String, dynamic> json) => _$DealerFromJson(json);
+  factory Dealer.fromJson(Map<String, dynamic> json) =>
+      _$DealerFromJson(withEmptyText(json, const ['name', 'logo', 'phone']));
 }

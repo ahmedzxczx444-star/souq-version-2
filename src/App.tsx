@@ -14,7 +14,8 @@ import { PartDetailsScreen } from "./screens/PartDetailsScreen";
 import { UnifiedSearchScreen } from "./screens/UnifiedSearchScreen";
 import { BottomNav } from "./components/BottomNav";
 import { Car, Part, User } from "./types";
-import { api } from "./services/api";
+import { api, SESSION_EXPIRED_EVENT } from "./services/api";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AnimatePresence, motion } from "motion/react";
 import { Language, translations } from "./constants/translations";
 import { Languages } from "lucide-react";
@@ -52,6 +53,12 @@ const NO_BOTTOM_NAV_SCREENS = new Set<Screen>([
   "parts-dashboard", "add-part", "part-details", "unified-search",
 ]);
 
+// Screens with nothing to show once signed out: they lead to the login screen.
+const SIGNED_IN_SCREENS = new Set<Screen>([
+  "add-car", "add-reel", "add-part", "dealer-dashboard", "multi-branch-dashboard", "chain-dashboard",
+  "importer-dashboard", "official-agent-dashboard", "parts-dashboard", "subscription-plans",
+]);
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<Screen>("home");
   const [selectedCarId, setSelectedCarId] = useState<number | null>(null);
@@ -67,6 +74,9 @@ export default function App() {
   const [appSearchQuery, setAppSearchQuery] = useState("");
   const [selectedPartId, setSelectedPartId] = useState<number | null>(null);
   const [editingPart, setEditingPart] = useState<Part | null>(null);
+  // Where each opened listing or showroom was opened from, so Back returns there.
+  const [backStack, setBackStack] = useState<{ tab: Screen; carId: number | null; dealerId: number | null }[]>([]);
+  const [authNotice, setAuthNotice] = useState("");
 
   const t = translations[lang];
 
@@ -75,13 +85,18 @@ export default function App() {
     const token = localStorage.getItem("token");
     const storedLang = localStorage.getItem("lang") as Language;
     if (storedLang) setLang(storedLang);
-    if (storedUser && token) {
-      setUser(JSON.parse(storedUser));
+    let savedUser: User | null = null;
+    try {
+      savedUser = storedUser ? JSON.parse(storedUser) : null;
+    } catch {
+      localStorage.removeItem("user"); // unreadable: signed out rather than a blank page
+    }
+    if (savedUser && token) {
+      setUser(savedUser);
       fetchFavorites();
-      // Keep an active session alive; a session the server ended signs out here.
-      api.auth.refreshSession().then((result) => {
-        if (result === "expired") handleLogout();
-      });
+      // Keep an active session alive. A session the server ended is signed out
+      // by the SESSION_EXPIRED_EVENT listener below.
+      api.auth.refreshSession();
     }
     
     if (window.location.pathname === "/admin") {
@@ -95,6 +110,21 @@ export default function App() {
       if (!isNaN(id)) {
         setSelectedCarId(id);
         setActiveTab("details");
+      }
+    }
+
+    if (path.startsWith("/reels/")) {
+      const id = parseInt(path.split("/")[2]);
+      if (!isNaN(id)) {
+        setSelectedReelId(id);
+        setActiveTab("reels");
+      }
+    }
+    if (path.startsWith("/part/")) {
+      const id = parseInt(path.split("/")[2]);
+      if (!isNaN(id)) {
+        setSelectedPartId(id);
+        setActiveTab("part-details");
       }
     }
 
@@ -128,6 +158,21 @@ export default function App() {
     localStorage.setItem("lang", lang);
   }, [lang]);
 
+  // The server ended this session (password changed elsewhere, banned, expired).
+  useEffect(() => {
+    const onExpired = () => {
+      localStorage.removeItem("user");
+      localStorage.removeItem("token");
+      setUser(null);
+      setFavorites([]);
+      setAuthNotice(translations[lang].sessionExpired);
+      // Visitors stay on public pages (a shared listing link, for example).
+      setActiveTab(current => (SIGNED_IN_SCREENS.has(current) ? "profile" : current));
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, [lang]);
+
   const toggleLanguage = () => {
     setLang(prev => prev === "ar" ? "en" : "ar");
   };
@@ -145,6 +190,7 @@ export default function App() {
     localStorage.setItem("user", JSON.stringify(user));
     localStorage.setItem("token", token);
     setUser(user);
+    setAuthNotice("");
     fetchFavorites();
   };
 
@@ -162,21 +208,43 @@ export default function App() {
       return;
     }
     try {
-      await api.favorites.toggle(carId);
-      setFavorites(prev => 
-        prev.includes(carId) ? prev.filter(id => id !== carId) : [...prev, carId]
-      );
+      // The server's answer decides, so the heart always shows what is saved.
+      const { removed } = await api.favorites.toggle(carId);
+      setFavorites(prev => {
+        const others = prev.filter(id => id !== carId);
+        return removed ? others : [...others, carId];
+      });
     } catch (e) {
-      console.error("Failed to toggle favorite");
+      alert((e as Error).message);
     }
   };
 
-  const navigateToDetails = (car: Car) => {
-    setSelectedCarId(car.id);
+  const rememberScreen = () =>
+    setBackStack(prev => [...prev, { tab: activeTab, carId: selectedCarId, dealerId: selectedDealerId }]);
+
+  const goBack = () => {
+    const previous = backStack[backStack.length - 1];
+    setBackStack(prev => prev.slice(0, -1));
+    setSelectedCarId(previous?.carId ?? null);
+    setSelectedDealerId(previous?.dealerId ?? null);
+    setActiveTab(previous?.tab ?? "home");
+  };
+
+  const openTab = (tab: Screen) => {
+    setBackStack([]);
+    setActiveTab(tab);
+  };
+
+  const openCar = (id: number) => {
+    rememberScreen();
+    setSelectedCarId(id);
     setActiveTab("details");
   };
 
+  const navigateToDetails = (car: Car) => openCar(car.id);
+
   const navigateToDealer = (id: number) => {
+    rememberScreen();
     setSelectedDealerId(id);
     setActiveTab("dealer");
   };
@@ -193,12 +261,12 @@ export default function App() {
       case "home":
         return <HomeScreen onCarClick={navigateToDetails} onDealerClick={navigateToDealer} favorites={favorites} toggleFavorite={toggleFavorite} t={t} toggleLanguage={toggleLanguage} onFeedModeChange={setIsFeedMode} onSmartAIClick={() => setActiveTab("smart-ai")} onNavigate={setActiveTab} user={user} />;
       case "reels":
-        return <ReelsScreen onCarClick={(id) => { setSelectedCarId(id); setActiveTab("details"); }} onDealerClick={navigateToDealer} initialReelId={selectedReelId} />;
+        return <ReelsScreen onCarClick={openCar} onDealerClick={navigateToDealer} initialReelId={selectedReelId} user={user} onLoginRequired={() => openTab("profile")} t={t} />;
       case "favorites":
-        if (!user) return <AuthScreen onSuccess={handleLogin} t={t} />;
+        if (!user) return <AuthScreen key={authNotice} onSuccess={handleLogin} t={t} notice={authNotice} />;
         return <FavoritesScreen onCarClick={navigateToDetails} favorites={favorites} toggleFavorite={toggleFavorite} t={t} user={user} />;
       case "profile":
-        if (!user) return <AuthScreen onSuccess={handleLogin} t={t} />;
+        if (!user) return <AuthScreen key={authNotice} onSuccess={handleLogin} t={t} notice={authNotice} />;
         return (
           <ProfileScreen 
             user={user} 
@@ -296,8 +364,8 @@ export default function App() {
       case "details":
         return selectedCarId ? (
           <DetailsScreen 
-            carId={selectedCarId} 
-            onBack={() => setActiveTab("home")} 
+            carId={selectedCarId}
+            onBack={goBack} 
             onDealerClick={navigateToDealer}
             isFavorite={favorites.includes(selectedCarId)}
             toggleFavorite={toggleFavorite}
@@ -309,7 +377,7 @@ export default function App() {
         return selectedDealerId ? (
           <DealerScreen 
             dealerId={selectedDealerId} 
-            onBack={() => setActiveTab("details")} 
+            onBack={goBack} 
             onCarClick={navigateToDetails}
             onReelClick={navigateToReel}
             favorites={favorites}
@@ -331,14 +399,14 @@ export default function App() {
         );
       case "admin":
         if (!user || user.role !== 'super_admin') {
-          return <AuthScreen onSuccess={handleLogin} t={t} />;
+          return <AuthScreen key={authNotice} onSuccess={handleLogin} t={t} notice={authNotice} />;
         }
         return <AdminDashboard user={user} onLogout={handleLogout} t={t} />;
       case "notifications":
-        if (!user) return <AuthScreen onSuccess={handleLogin} t={t} />;
+        if (!user) return <AuthScreen key={authNotice} onSuccess={handleLogin} t={t} notice={authNotice} />;
         return <NotificationsScreen onBack={() => setActiveTab("profile")} t={t} />;
       case "privacy-security":
-        if (!user) return <AuthScreen onSuccess={handleLogin} t={t} />;
+        if (!user) return <AuthScreen key={authNotice} onSuccess={handleLogin} t={t} notice={authNotice} />;
         return <PrivacySecurityScreen onBack={() => setActiveTab("profile")} t={t} onLogout={handleLogout} />;
       case "settings":
         return <SettingsScreen onBack={() => setActiveTab("profile")} t={t} lang={lang} toggleLanguage={toggleLanguage} />;
@@ -408,14 +476,16 @@ export default function App() {
           exit={{ opacity: 0, x: lang === 'ar' ? 10 : -10 }}
           transition={{ duration: 0.2 }}
         >
-          <Suspense fallback={<div className="min-h-screen" aria-busy="true" />}>
-            {renderScreen()}
-          </Suspense>
+          <ErrorBoundary>
+            <Suspense fallback={<div className="min-h-screen" aria-busy="true" />}>
+              {renderScreen()}
+            </Suspense>
+          </ErrorBoundary>
         </motion.div>
       </AnimatePresence>
       
       {!NO_BOTTOM_NAV_SCREENS.has(activeTab) && !isFeedMode && (
-        <BottomNav activeTab={NO_BOTTOM_NAV_SCREENS.has(activeTab) ? "home" : activeTab} setActiveTab={setActiveTab} t={t} />
+        <BottomNav activeTab={NO_BOTTOM_NAV_SCREENS.has(activeTab) ? "home" : activeTab} setActiveTab={openTab} t={t} />
       )}
     </div>
   );

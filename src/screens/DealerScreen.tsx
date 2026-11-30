@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Dealer, Car, User, Reel } from "../types";
-import { api } from "../services/api";
+import { api, ApiError } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { ChevronLeft, MapPin, Phone, Star, ShieldCheck, Loader2, Play, Zap } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -23,6 +24,7 @@ export const DealerScreen: React.FC<DealerScreenProps> = ({ dealerId, onBack, on
   const [dealer, setDealer] = useState<Dealer | null>(null);
   const [reels, setReels] = useState<Reel[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<{ message: string; canRetry: boolean } | null>(null);
   const [rating, setRating] = useState(0);
   const [isRating, setIsRating] = useState(false);
   const [hoveredStar, setHoveredStar] = useState(0);
@@ -38,16 +40,20 @@ export const DealerScreen: React.FC<DealerScreenProps> = ({ dealerId, onBack, on
   }, [dealerId, user]);
 
   const fetchData = async () => {
-    setLoading(true);
+    // After a follow or a rating the page stays on screen while it refreshes.
+    setLoading(dealer?.id !== dealerId);
+    setError(null);
     try {
       const [dealerData, allReels] = await Promise.all([
         api.dealers.getById(dealerId),
-        api.reels.getAll()
+        // The showroom is still worth showing when only its reels fail to load.
+        api.reels.getAll().catch(() => [] as Reel[])
       ]);
       setDealer(dealerData);
       setReels(allReels.filter(r => r.dealer_id === dealerId));
     } catch (e) {
-      console.error("Failed to fetch dealer data");
+      const gone = e instanceof ApiError && e.status === 404;
+      setError({ message: gone ? t.dealerUnavailable : (e as Error).message, canRetry: !gone });
     } finally {
       setLoading(false);
     }
@@ -73,7 +79,7 @@ export const DealerScreen: React.FC<DealerScreenProps> = ({ dealerId, onBack, on
       setIsFollowing(followed);
       fetchData();
     } catch (e) {
-      alert("فشل تحديث المتابعة");
+      alert((e as Error).message);
     } finally {
       setIsFollowLoading(false);
     }
@@ -95,13 +101,23 @@ export const DealerScreen: React.FC<DealerScreenProps> = ({ dealerId, onBack, on
       setRating(value);
       fetchData(); // Refresh to get new average
     } catch (e) {
-      alert("فشل إرسال التقييم");
+      alert((e as Error).message);
     } finally {
       setIsRating(false);
     }
   };
 
-  if (loading || !dealer) return null;
+  if (error) {
+    return <ErrorState message={error.message} retryLabel={t.retry} onRetry={error.canRetry ? fetchData : undefined} onBack={onBack} />;
+  }
+
+  if (loading || !dealer) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-white">
+        <Loader2 className="animate-spin text-gray-400" size={32} />
+      </div>
+    );
+  }
 
   const gridItems: GridItem[] = [
     ...(dealer.cars || []).map(car => ({

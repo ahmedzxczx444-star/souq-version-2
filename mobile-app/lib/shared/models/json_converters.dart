@@ -16,3 +16,10 @@ bool? flexibleBoolOrNull(Object? value) {
 
 /// For flags that are simply "off" when absent.
 bool flexibleBool(Object? value) => flexibleBoolOrNull(value) ?? false;
+
+/// [json] with '' for each of [keys] that is missing or null. Models apply it
+/// before parsing, so one incomplete record never stops a whole list loading.
+Map<String, dynamic> withEmptyText(Map<String, dynamic> json, List<String> keys) => {
+      ...json,
+      for (final key in keys) key: json[key] ?? '',
+    };

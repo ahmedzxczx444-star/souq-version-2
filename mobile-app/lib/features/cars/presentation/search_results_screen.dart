@@ -3,9 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/l10n/app_strings.dart';
+import '../../../core/l10n/listing_strings.dart';
 import '../../../core/l10n/market_strings.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/car.dart';
+import '../../../shared/models/car_options.dart';
 import '../../../shared/providers/auth_provider.dart';
 import '../../../shared/providers/core_providers.dart';
 import '../../../shared/providers/favorites_provider.dart';
@@ -194,9 +196,9 @@ class _CarFilterSheetState extends State<CarFilterSheet> {
 
   String? _orNull(String v) => v.trim().isEmpty ? null : v.trim();
 
-  Map<String, String> _options(String Function(Car) field) => {
+  Map<String, String> _options(String Function(Car) field, {String Function(String)? label}) => {
         '': widget.strings.anyOption,
-        for (final v in CarFilters.optionsOf(widget.cars, field)) v: v,
+        for (final v in CarFilters.optionsOf(widget.cars, field)) v: label?.call(v) ?? v,
       };
 
   Widget _range(String label, TextEditingController min, TextEditingController max, String keyPrefix) {
@@ -240,11 +242,16 @@ class _CarFilterSheetState extends State<CarFilterSheet> {
             LabeledDropdown(label: s.brand, value: _make, items: _options((c) => c.make), onChanged: (v) => setState(() => _make = v)),
             _range(s.priceRange, _minPrice, _maxPrice, 'price'),
             _range(s.yearRange, _minYear, _maxYear, 'year'),
-            LabeledDropdown(label: s.fuel, value: _fuel, items: _options((c) => c.fuelType), onChanged: (v) => setState(() => _fuel = v)),
+            LabeledDropdown(
+              label: s.fuel,
+              value: _fuel,
+              items: _options((c) => canonicalCarOption(c.fuelType), label: s.fuelLabel),
+              onChanged: (v) => setState(() => _fuel = v),
+            ),
             LabeledDropdown(
               label: s.gearbox,
               value: _gearbox,
-              items: _options((c) => c.transmission),
+              items: _options((c) => canonicalCarOption(c.transmission), label: s.transmissionValueLabel),
               onChanged: (v) => setState(() => _gearbox = v),
             ),
             LabeledField(key: const Key('city'), label: s.city, controller: _city),

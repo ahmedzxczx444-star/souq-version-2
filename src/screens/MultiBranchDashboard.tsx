@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronLeft, Plus, Trash2, Loader2, Building2, Car as CarIcon, BarChart3, ArrowRightLeft } from "lucide-react";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { Car, User as UserType } from "../types";
 
 interface Branch {
@@ -30,20 +31,34 @@ export const MultiBranchDashboard: React.FC<MultiBranchDashboardProps> = ({ onBa
   const [showNewBranch, setShowNewBranch] = useState(false);
   const [branchStats, setBranchStats] = useState<Record<number, any>>({});
 
+  const [loadError, setLoadError] = useState("");
+
   const load = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [b, c] = await Promise.all([api.dealerBranches.getAll(), api.cars.getDealerCars()]);
       setBranches(b);
       setCars(c);
     } catch (e) {
-      console.error("Failed to load multi-branch dashboard:", e);
+      setLoadError((e as Error).message);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, []);
+
+  /** Runs a change; a refused or failed one says why and keeps what was typed. */
+  const run = async (change: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await change();
+      return true;
+    } catch (e) {
+      alert((e as Error).message);
+      return false;
+    }
+  };
 
   const loadStats = async (branchId: number) => {
     try {
@@ -60,7 +75,7 @@ export const MultiBranchDashboard: React.FC<MultiBranchDashboardProps> = ({ onBa
 
   const createBranch = async () => {
     if (!newBranch.name || !newBranch.address) return;
-    await api.dealerBranches.create(newBranch);
+    if (!(await run(() => api.dealerBranches.create(newBranch)))) return;
     setNewBranch({ name: "", address: "", phone: "" });
     setShowNewBranch(false);
     load();
@@ -68,13 +83,13 @@ export const MultiBranchDashboard: React.FC<MultiBranchDashboardProps> = ({ onBa
 
   const deleteBranch = async (id: number) => {
     if (!window.confirm("حذف هذا الفرع؟")) return;
-    await api.dealerBranches.delete(id);
+    if (!(await run(() => api.dealerBranches.delete(id)))) return;
     load();
   };
 
   const moveCar = async (carId: number, branchId: number) => {
     if (!branchId) return;
-    await api.dealerBranches.moveCar(branchId, carId);
+    if (!(await run(() => api.dealerBranches.moveCar(branchId, carId)))) return;
     load();
   };
 
@@ -107,7 +122,9 @@ export const MultiBranchDashboard: React.FC<MultiBranchDashboardProps> = ({ onBa
           ))}
         </div>
 
-        {loading ? (
+        {loadError && !loading ? (
+          <ErrorState message={loadError} retryLabel="إعادة المحاولة" onRetry={load} />
+        ) : loading ? (
           <div className="flex justify-center py-12"><Loader2 className="animate-spin text-gray-300" size={32} /></div>
         ) : section === "branches" ? (
           <section className="space-y-4">

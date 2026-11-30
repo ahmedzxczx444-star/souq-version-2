@@ -70,10 +70,9 @@ export const SmartAIScreen: React.FC<SmartAIScreenProps> = ({
         cars: result.cars && result.cars.length > 0 ? result.cars : undefined
       }]);
     } catch (error) {
-      console.error("AI Error:", error);
       setMessages(prev => [...prev, {
         role: "assistant",
-        content: "عذراً، حدث خطأ أثناء معالجة طلبك. يرجى المحاولة مرة أخرى."
+        content: (error as Error).message
       }]);
     } finally {
       setIsLoading(false);

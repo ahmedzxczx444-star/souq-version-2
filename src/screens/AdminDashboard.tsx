@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { User, AdminStats, ActivityLog, Car, Dealer } from "../types";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
+import { mileageLabel } from "../constants/carOptions";
 import { 
   LayoutDashboard, 
   Car as CarIcon, 
@@ -9,6 +11,7 @@ import {
   History, 
   LogOut, 
   Trash2, 
+  Eye,
   EyeOff, 
   ShieldAlert, 
   Ban, 
@@ -47,12 +50,19 @@ const ACTION_LABELS: Record<string, string> = {
   "User followed dealer": "تابع مستخدم معرضًا",
   "Admin deleted car": "حذف المدير سيارة",
   "Admin hid car": "أخفى المدير سيارة",
+  "Admin unhid car": "أعاد المدير إظهار سيارة",
   "Admin approved dealer": "وافق المدير على معرض",
   "Admin rejected dealer": "رفض المدير معرضًا",
   "Admin suspended dealer": "أوقف المدير معرضًا",
   "Admin deleted dealer": "حذف المدير معرضًا",
   "Admin banned user": "حظر المدير مستخدمًا",
   "Admin deleted user": "حذف المدير مستخدمًا",
+};
+
+// Dealers who are not public; approving them again restores their page and listings.
+const INACTIVE_DEALER_LABELS: Record<string, string> = {
+  suspended: "موقوف",
+  rejected: "مرفوض",
 };
 
 const ROLE_LABELS: Record<string, string> = {
@@ -71,6 +81,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, onLogout, 
   const [activity, setActivity] = useState<ActivityLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     fetchData();
@@ -78,6 +90,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, onLogout, 
 
   const fetchData = async () => {
     setLoading(true);
+    setError("");
     try {
       switch (activeSection) {
         case 'dashboard':
@@ -89,8 +102,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, onLogout, 
           setCars(carsData);
           break;
         case 'dealers':
-          const dealersData = await api.admin.getDealers('active');
-          setDealers(dealersData);
+          // Suspended and rejected dealers stay in the list, so they can be restored.
+          const dealersData = await api.admin.getDealers();
+          setDealers(dealersData.filter((d: any) => d.status !== 'pending'));
           break;
         case 'requests':
           const pendingData = await api.admin.getDealers('pending');
@@ -106,63 +120,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, onLogout, 
           break;
       }
     } catch (error) {
-      console.error("Failed to fetch admin data:", error);
+      setError((error as Error).message);
     } finally {
       setLoading(false);
     }
   };
 
+  /** Runs one admin action at a time; a refused one says why. The list then shows the saved state. */
+  const run = async (action: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await action();
+    } catch (e) {
+      alert((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+    fetchData();
+  };
+
   const handleDeleteCar = async (id: number) => {
     if (confirm("هل أنت متأكد من حذف هذه السيارة؟")) {
-      await api.admin.deleteCar(id);
-      fetchData();
+      run(() => api.admin.deleteCar(id));
     }
   };
 
   const handleHideCar = async (id: number) => {
-    await api.admin.hideCar(id);
-    fetchData();
+    run(() => api.admin.hideCar(id));
+  };
+
+  const handleUnhideCar = async (id: number) => {
+    run(() => api.admin.unhideCar(id));
   };
 
   const handleApproveDealer = async (id: number) => {
     if (confirm("الموافقة على هذا المعرض؟")) {
-      await api.admin.approveDealer(id);
-      fetchData();
+      run(() => api.admin.approveDealer(id));
     }
   };
 
   const handleRejectDealer = async (id: number) => {
     if (confirm("رفض وتعطيل حساب هذا المعرض؟")) {
-      await api.admin.rejectDealer(id);
-      fetchData();
+      run(() => api.admin.rejectDealer(id));
     }
   };
 
   const handleSuspendDealer = async (id: number) => {
     if (confirm("هل أنت متأكد من إيقاف هذا المعرض؟")) {
-      await api.admin.suspendDealer(id);
-      fetchData();
+      run(() => api.admin.suspendDealer(id));
     }
   };
 
   const handleDeleteDealer = async (id: number) => {
     if (confirm("هل أنت متأكد من حذف هذا المعرض وكل سياراته؟")) {
-      await api.admin.deleteDealer(id);
-      fetchData();
+      run(() => api.admin.deleteDealer(id));
     }
   };
 
   const handleBanUser = async (id: number) => {
     if (confirm("هل أنت متأكد من حظر هذا المستخدم؟")) {
-      await api.admin.banUser(id);
-      fetchData();
+      run(() => api.admin.banUser(id));
     }
   };
 
   const handleDeleteUser = async (id: number) => {
     if (confirm("هل أنت متأكد من حذف هذا المستخدم؟")) {
-      await api.admin.deleteUser(id);
-      fetchData();
+      run(() => api.admin.deleteUser(id));
     }
   };
 
@@ -270,6 +294,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, onLogout, 
           <div className="flex items-center justify-center h-64">
             <Loader2 className="animate-spin text-emerald-500" size={32} />
           </div>
+        ) : error ? (
+          <ErrorState message={error} retryLabel={t.retry} onRetry={fetchData} />
         ) : (
           <AnimatePresence mode="wait">
             <motion.div
@@ -325,7 +351,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, onLogout, 
                               <img src={car.images[0]} className="w-12 h-12 rounded-xl object-cover" referrerPolicy="no-referrer" loading="lazy" decoding="async" />
                               <div>
                                 <p className="font-bold text-gray-900">{car.make} {car.model}</p>
-                                <p className="text-xs text-gray-400 font-medium">{car.year} • {car.mileage.toLocaleString()} كم</p>
+                                <p className="text-xs text-gray-400 font-medium">{car.year} • {mileageLabel(car.mileage, t)}</p>
                               </div>
                             </div>
                           </td>
@@ -344,9 +370,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, onLogout, 
                           </td>
                           <td className="px-8 py-6">
                             <div className="flex items-center justify-end gap-2">
-                              <button onClick={() => handleHideCar(car.id)} className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-all" title="إخفاء">
-                                <EyeOff size={18} />
-                              </button>
+                              {(car.status as string) === 'hidden' ? (
+                                <button onClick={() => handleUnhideCar(car.id)} className="p-2 text-emerald-500 hover:bg-emerald-50 rounded-lg transition-all" title="إظهار">
+                                  <Eye size={18} />
+                                </button>
+                              ) : (
+                                <button onClick={() => handleHideCar(car.id)} className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-all" title="إخفاء">
+                                  <EyeOff size={18} />
+                                </button>
+                              )}
                               <button onClick={() => handleDeleteCar(car.id)} className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all" title="حذف">
                                 <Trash2 size={18} />
                               </button>
@@ -390,12 +422,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, onLogout, 
                             <span className="bg-gray-100 px-3 py-1 rounded-full text-xs font-bold text-gray-600">
                               {dealer.car_count} سيارة
                             </span>
+                            {INACTIVE_DEALER_LABELS[dealer.status] && (
+                              <span className="ms-2 bg-orange-50 px-3 py-1 rounded-full text-xs font-bold text-orange-600">
+                                {INACTIVE_DEALER_LABELS[dealer.status]}
+                              </span>
+                            )}
                           </td>
                           <td className="px-8 py-6">
                             <div className="flex items-center justify-end gap-2">
-                              <button onClick={() => handleSuspendDealer(dealer.id)} className="p-2 text-orange-400 hover:text-orange-600 hover:bg-orange-50 rounded-lg transition-all" title="إيقاف">
-                                <Ban size={18} />
-                              </button>
+                              {INACTIVE_DEALER_LABELS[dealer.status] ? (
+                                <button onClick={() => handleApproveDealer(dealer.id)} className="p-2 text-emerald-500 hover:bg-emerald-50 rounded-lg transition-all" title="تفعيل">
+                                  <CheckCircle size={18} />
+                                </button>
+                              ) : (
+                                <button onClick={() => handleSuspendDealer(dealer.id)} className="p-2 text-orange-400 hover:text-orange-600 hover:bg-orange-50 rounded-lg transition-all" title="إيقاف">
+                                  <Ban size={18} />
+                                </button>
+                              )}
                               <button onClick={() => handleDeleteDealer(dealer.id)} className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all" title="حذف">
                                 <Trash2 size={18} />
                               </button>

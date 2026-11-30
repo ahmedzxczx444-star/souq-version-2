@@ -4,6 +4,7 @@ import {
   MessageSquare, Truck, BarChart3, Sparkles, CheckCircle2, XCircle, Camera, ScanLine,
 } from "lucide-react";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { Part, User as UserType } from "../types";
 
 interface PartsDashboardProps {
@@ -42,15 +43,18 @@ export const PartsDashboard: React.FC<PartsDashboardProps> = ({ onBack, onAddPar
   const [lookupResult, setLookupResult] = useState<any>(null);
   const [looking, setLooking] = useState(false);
 
+  const [loadError, setLoadError] = useState("");
+
   const load = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [p, o, s] = await Promise.all([api.parts.getDealerParts(), api.partsOrders.getDealerOrders(), api.parts.getStats()]);
       setParts(p);
       setOrders(o);
       setStats(s);
     } catch (e) {
-      console.error("Failed to load parts dashboard:", e);
+      setLoadError((e as Error).message);
     } finally {
       setLoading(false);
     }
@@ -58,9 +62,20 @@ export const PartsDashboard: React.FC<PartsDashboardProps> = ({ onBack, onAddPar
 
   useEffect(() => { load(); }, []);
 
+  /** Runs a change; a refused or failed one says why and keeps what was typed. */
+  const run = async (change: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await change();
+      return true;
+    } catch (e) {
+      alert((e as Error).message);
+      return false;
+    }
+  };
+
   const toggleStatus = async (part: Part) => {
     const newStatus = part.status === "available" ? "unavailable" : "available";
-    await api.parts.updateStatus(part.id, newStatus);
+    if (!(await run(() => api.parts.updateStatus(part.id, newStatus)))) return;
     setParts((prev) => prev.map((p) => (p.id === part.id ? { ...p, status: newStatus } : p)));
   };
 
@@ -78,7 +93,7 @@ export const PartsDashboard: React.FC<PartsDashboardProps> = ({ onBack, onAddPar
   };
 
   const updateOrderStatus = async (id: number, status: string) => {
-    await api.partsOrders.updateStatus(id, status);
+    if (!(await run(() => api.partsOrders.updateStatus(id, status)))) return;
     load();
   };
 
@@ -122,7 +137,9 @@ export const PartsDashboard: React.FC<PartsDashboardProps> = ({ onBack, onAddPar
       </div>
 
       <div className="p-6 space-y-6">
-        {loading ? (
+        {loadError && !loading ? (
+          <ErrorState message={loadError} retryLabel="إعادة المحاولة" onRetry={load} />
+        ) : loading ? (
           <div className="flex justify-center py-12"><Loader2 className="animate-spin text-gray-300" size={32} /></div>
         ) : section === "home" ? (
           <section className="space-y-4">

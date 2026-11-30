@@ -10,6 +10,7 @@ import '../../../shared/providers/favorites_provider.dart';
 import '../../../shared/providers/language_provider.dart';
 import '../../../shared/widgets/car_card.dart';
 import '../../../shared/widgets/web_layout.dart';
+import '../../dealers/presentation/manage/dealer_widgets.dart' show ErrorView, errorMessage;
 import '../../moderation/data/moderation_repository.dart';
 
 final _featuredCarsProvider = FutureProvider.autoDispose((ref) async {
@@ -47,6 +48,12 @@ class FeaturedCarsScreen extends ConsumerWidget {
                   if (carsAsync.isLoading && !carsAsync.hasValue)
                     for (var i = 0; i < 3; i++)
                       const Padding(padding: EdgeInsets.only(bottom: 16), child: WebSkeleton(height: 256))
+                  else if (carsAsync.hasError && !carsAsync.hasValue)
+                    ErrorView(
+                      message: errorMessage(carsAsync.error!, strings),
+                      strings: strings,
+                      onRetry: () => ref.invalidate(_featuredCarsProvider),
+                    )
                   else
                     for (final car in cars)
                       Padding(

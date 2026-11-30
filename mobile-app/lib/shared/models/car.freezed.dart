@@ -28,7 +28,7 @@ mixin _$Car {
   String get model => throw _privateConstructorUsedError;
   int get year => throw _privateConstructorUsedError;
   num get price => throw _privateConstructorUsedError;
-  num get mileage => throw _privateConstructorUsedError;
+  num? get mileage => throw _privateConstructorUsedError;
   @JsonKey(name: 'fuel_type')
   String get fuelType => throw _privateConstructorUsedError;
   String get transmission => throw _privateConstructorUsedError;
@@ -84,7 +84,7 @@ abstract class $CarCopyWith<$Res> {
     String model,
     int year,
     num price,
-    num mileage,
+    num? mileage,
     @JsonKey(name: 'fuel_type') String fuelType,
     String transmission,
     String description,
@@ -128,7 +128,7 @@ class _$CarCopyWithImpl<$Res, $Val extends Car> implements $CarCopyWith<$Res> {
     Object? model = null,
     Object? year = null,
     Object? price = null,
-    Object? mileage = null,
+    Object? mileage = freezed,
     Object? fuelType = null,
     Object? transmission = null,
     Object? description = null,
@@ -176,10 +176,10 @@ class _$CarCopyWithImpl<$Res, $Val extends Car> implements $CarCopyWith<$Res> {
                 ? _value.price
                 : price // ignore: cast_nullable_to_non_nullable
                       as num,
-            mileage: null == mileage
+            mileage: freezed == mileage
                 ? _value.mileage
                 : mileage // ignore: cast_nullable_to_non_nullable
-                      as num,
+                      as num?,
             fuelType: null == fuelType
                 ? _value.fuelType
                 : fuelType // ignore: cast_nullable_to_non_nullable
@@ -279,7 +279,7 @@ abstract class _$$CarImplCopyWith<$Res> implements $CarCopyWith<$Res> {
     String model,
     int year,
     num price,
-    num mileage,
+    num? mileage,
     @JsonKey(name: 'fuel_type') String fuelType,
     String transmission,
     String description,
@@ -320,7 +320,7 @@ class __$$CarImplCopyWithImpl<$Res> extends _$CarCopyWithImpl<$Res, _$CarImpl>
     Object? model = null,
     Object? year = null,
     Object? price = null,
-    Object? mileage = null,
+    Object? mileage = freezed,
     Object? fuelType = null,
     Object? transmission = null,
     Object? description = null,
@@ -368,10 +368,10 @@ class __$$CarImplCopyWithImpl<$Res> extends _$CarCopyWithImpl<$Res, _$CarImpl>
             ? _value.price
             : price // ignore: cast_nullable_to_non_nullable
                   as num,
-        mileage: null == mileage
+        mileage: freezed == mileage
             ? _value.mileage
             : mileage // ignore: cast_nullable_to_non_nullable
-                  as num,
+                  as num?,
         fuelType: null == fuelType
             ? _value.fuelType
             : fuelType // ignore: cast_nullable_to_non_nullable
@@ -508,7 +508,7 @@ class _$CarImpl implements _Car {
   @override
   final num price;
   @override
-  final num mileage;
+  final num? mileage;
   @override
   @JsonKey(name: 'fuel_type')
   final String fuelType;
@@ -683,7 +683,7 @@ abstract class _Car implements Car {
     required final String model,
     required final int year,
     required final num price,
-    required final num mileage,
+    required final num? mileage,
     @JsonKey(name: 'fuel_type') required final String fuelType,
     required final String transmission,
     required final String description,
@@ -722,7 +722,7 @@ abstract class _Car implements Car {
   @override
   num get price;
   @override
-  num get mileage;
+  num? get mileage;
   @override
   @JsonKey(name: 'fuel_type')
   String get fuelType;

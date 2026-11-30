@@ -1,4 +1,5 @@
 import '../../../shared/models/car.dart';
+import '../../../shared/models/car_options.dart';
 
 enum CarSort { relevance, priceLow, priceHigh, newestYear, lowestMileage }
 
@@ -43,8 +44,8 @@ class CarFilters {
       if (maxPrice != null && c.price > maxPrice!) return false;
       if (minYear != null && c.year < minYear!) return false;
       if (maxYear != null && c.year > maxYear!) return false;
-      if (!same(fuelType, c.fuelType)) return false;
-      if (!same(transmission, c.transmission)) return false;
+      if (!same(canonicalCarOption(fuelType), canonicalCarOption(c.fuelType))) return false;
+      if (!same(canonicalCarOption(transmission), canonicalCarOption(c.transmission))) return false;
       if (city != null && city!.isNotEmpty && !c.location.toLowerCase().contains(city!.trim().toLowerCase())) return false;
       return true;
     }).toList();
@@ -58,7 +59,8 @@ class CarFilters {
       case CarSort.newestYear:
         out.sort((a, b) => b.year.compareTo(a.year));
       case CarSort.lowestMileage:
-        out.sort((a, b) => a.mileage.compareTo(b.mileage));
+        // Unknown mileage goes last.
+        out.sort((a, b) => (a.mileage ?? double.infinity).compareTo(b.mileage ?? double.infinity));
     }
     return out;
   }

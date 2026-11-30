@@ -4,6 +4,7 @@ import { Heart, MapPin, Gauge, Share2, ShieldCheck, Zap, Sparkles, Building2 } f
 import { motion } from "motion/react";
 import { api } from "../services/api";
 import { subscriptionsEnabled } from "../constants/config";
+import { mileageLabel } from "../constants/carOptions";
 import { PromoteButton } from "./PromoteButton";
 
 interface CarCardProps {
@@ -19,6 +20,7 @@ interface CarCardProps {
 export const CarCard: React.FC<CarCardProps> = ({ car, onClick, isFavorite, onFavoriteToggle, t, variant = "feed", user }) => { // UPDATED
   const [isPromoting, setIsPromoting] = useState(false); // ADDED
   const isGrid = variant === "grid";
+  const description = car.description || "";
 
   const isOwner = user?.id === car.dealer_user_id; // ADDED
   const isVerified = car.dealer_plan_type === 'plus' || car.dealer_plan_type === 'premium'; // ADDED
@@ -47,7 +49,7 @@ export const CarCard: React.FC<CarCardProps> = ({ car, onClick, isFavorite, onFa
     const shareText = `السلام عليكم، أنا مهتم بسيارة ${car.make} ${car.model} ${car.year} موديل الموجودة على أسواق السيارات.
 السعر: ${car.price.toLocaleString()} ج.م
 الرابط: ${carUrl}
-الصورة: ${car.images[0]}`;
+الصورة: ${new URL(car.images[0] || "/", window.location.origin).href}`;
 
     if (navigator.share) {
       try {
@@ -104,7 +106,7 @@ export const CarCard: React.FC<CarCardProps> = ({ car, onClick, isFavorite, onFa
           </div>
           <div className="flex items-center gap-1 text-[10px] text-gray-400 font-bold font-arabic truncate">
             <MapPin size={11} className="flex-shrink-0 text-[#1a4d3e]" />
-            <span className="truncate">{car.location || car.dealer_location || "القاهرة"}</span>
+            <span className="truncate">{car.location || car.dealer_location || t.notSpecified}</span>
           </div>
         </div>
       </motion.div>
@@ -184,11 +186,11 @@ export const CarCard: React.FC<CarCardProps> = ({ car, onClick, isFavorite, onFa
             <div className="flex flex-col gap-1 text-[7px] text-gray-400 font-bold mt-1.5 pt-1.5 border-t border-gray-50">
             <div className="flex items-center gap-1">
               <MapPin size={8} className="text-[#1a4d3e]" />
-              <span className="truncate font-arabic">{car.location || car.dealer_location || "القاهرة"}</span>
+              <span className="truncate font-arabic">{car.location || car.dealer_location || t.notSpecified}</span>
             </div>
             <div className="flex items-center gap-1">
               <Gauge size={8} className="text-[#1a4d3e]" />
-              <span className="opacity-70 font-arabic">{car.mileage.toLocaleString()} كم</span>
+              <span className="opacity-70 font-arabic">{mileageLabel(car.mileage, t)}</span>
               <span className="mx-1 opacity-20">|</span>
               <span className={`px-1.5 py-0.5 rounded-md text-[6px] font-black uppercase ${
                 car.status === 'sold' ? 'bg-rose-100 text-rose-600' : 
@@ -228,7 +230,7 @@ export const CarCard: React.FC<CarCardProps> = ({ car, onClick, isFavorite, onFa
             <div>
               <div className="flex items-center gap-1">
                 <h4 className="text-xs font-black text-gray-900 font-arabic leading-none">
-                  {car.dealer_name || "معرض الجردي"}
+                  {car.dealer_name || "معرض"}
                 </h4>
                 {isVerified && subscriptionsEnabled && ( // UPDATED
                   <div className="flex items-center gap-0.5 bg-emerald-50 text-emerald-600 px-1 py-0.5 rounded text-[8px] font-bold">
@@ -238,7 +240,7 @@ export const CarCard: React.FC<CarCardProps> = ({ car, onClick, isFavorite, onFa
                 )}
               </div>
               <p className="text-[9px] text-gray-400 font-bold font-arabic mt-0.5">
-                {car.location || car.dealer_location || "القاهرة"} • منذ ساعتين
+                {car.location || car.dealer_location || t.notSpecified}
               </p>
             </div>
           </div>
@@ -317,14 +319,14 @@ export const CarCard: React.FC<CarCardProps> = ({ car, onClick, isFavorite, onFa
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <span className="text-xs font-black text-gray-900 font-arabic">
-                {car.dealer_name || "معرض الجردي"}
+                {car.dealer_name || "معرض"}
               </span>
               <p className="text-xs font-bold text-gray-900 font-arabic">
                 {car.make} {car.model} {car.year}
               </p>
             </div>
             <p className="text-[11px] text-gray-600 font-arabic leading-relaxed">
-              {car.description.slice(0, 100)}...
+              {description.length > 100 ? `${description.slice(0, 100)}...` : description}
             </p>
             <button 
               onClick={onClick}

@@ -252,7 +252,17 @@ function parseAmount(raw: string, unit?: string): number {
   return n;
 }
 
-function extractPrice(normalized: string): { minPrice?: number; maxPrice?: number } {
+/** Amounts said without a digit, as a number the patterns below read: "مليون" → "1 مليون". */
+function spokenAmounts(normalized: string): string {
+  return normalized
+    .replace(/(?<![\d.,]\s*)مليون (?:ونص|ونصف|و نص|و نصف)/g, "1.5 مليون")
+    .replace(/(?:نصف|نص) مليون/g, "0.5 مليون")
+    .replace(/مليونين/g, "2 مليون")
+    .replace(/(?<![\d.,]\s*)مليون/g, "1 مليون");
+}
+
+function extractPrice(text: string): { minPrice?: number; maxPrice?: number } {
+  const normalized = spokenAmounts(text);
   const result: { minPrice?: number; maxPrice?: number } = {};
 
   const maxPatterns = [
@@ -300,7 +310,9 @@ function makeCandidates(make: string): string[] {
   return [...new Set(candidates)];
 }
 
-function findMake(normalized: string, tokens: string[]): { make?: string; consumed: Set<string> } {
+function findMake(query: string, tokens: string[]): { make?: string; consumed: Set<string> } {
+  // "بنزين" (petrol) contains "بنز" (Benz) but says nothing about the make.
+  const normalized = query.replace(/بنزين/g, " ");
   const consumed = new Set<string>();
   // direct/literal match against canonical make names typed in Latin script (whole phrase or any distinctive word)
   const knownMakes = Object.keys(MAKE_SYNONYMS);
@@ -430,7 +442,8 @@ function carMatchesHardFilters(car: any, parsed: SearchParsed, opts: { relaxed: 
     const fuelMatches = fuel.includes(parsed.fuel) ||
       (parsed.fuel === "بنزين" && (fuel.includes("petrol") || fuel.includes("gasoline"))) ||
       (parsed.fuel === "سولار" && fuel.includes("diesel")) ||
-      (parsed.fuel === "كهرباء" && fuel.includes("electric"));
+      (parsed.fuel === "كهرباء" && fuel.includes("electric")) ||
+      (parsed.fuel === "هايبرد" && fuel.includes("hybrid"));
     if (!fuelMatches) return false;
   }
   if (parsed.bodyType === "suv" && !opts.relaxed.has("bodyType")) {

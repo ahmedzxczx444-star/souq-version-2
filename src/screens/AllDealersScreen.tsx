@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Dealer } from "../types";
 import { api } from "../services/api";
 import { DealerCard } from "../components/DealerCard";
+import { ErrorState } from "../components/ErrorState";
 import { ChevronLeft, Trophy } from "lucide-react";
 import { motion } from "motion/react";
 
@@ -15,11 +16,22 @@ export const AllDealersScreen: React.FC<AllDealersScreenProps> = ({ onBack, onDe
   const [dealers, setDealers] = useState<Dealer[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    api.dealers.getAll().then((data) => {
-      setDealers(data);
+  const [error, setError] = useState("");
+
+  const fetchDealers = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setDealers(await api.dealers.getAll());
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
       setLoading(false);
-    });
+    }
+  };
+
+  useEffect(() => {
+    fetchDealers();
   }, []);
 
   return (
@@ -40,6 +52,8 @@ export const AllDealersScreen: React.FC<AllDealersScreenProps> = ({ onBack, onDe
             <div key={i} className="h-48 bg-gray-100 animate-pulse rounded-3xl" />
           ))}
         </div>
+      ) : error ? (
+        <ErrorState message={error} retryLabel={t.retry} onRetry={fetchDealers} />
       ) : (
         <div className="grid grid-cols-1 gap-4">
           {dealers.map((dealer) => (

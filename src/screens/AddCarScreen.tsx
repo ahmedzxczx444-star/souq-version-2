@@ -3,6 +3,7 @@ import { ChevronLeft, Camera, Video, Loader2, Car as CarIcon } from "lucide-reac
 import { api } from "../services/api";
 import { uploadImages } from "../services/imageUpload";
 import { subscriptionsEnabled } from "../constants/config";
+import { canonicalOption, FUELS, GEARBOXES, optionLabel } from "../constants/carOptions";
 import { Car, User } from "../types";
 
 interface AddCarScreenProps {
@@ -24,10 +25,11 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
     description: "",
     fuel_type: "Petrol",
     transmission: "Automatic",
-    video_url: "",
     status: "available" as "available" | "reserved" | "sold",
-    featured: false,
   });
+  // A new listing can come with a reel video, uploaded when the form is sent.
+  const [video, setVideo] = useState<File | null>(null);
+  const [uploadedVideoUrl, setUploadedVideoUrl] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const [userSubscription, setUserSubscription] = useState<any>(null);
 
@@ -42,13 +44,11 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
         year: initialCar.year,
         price: initialCar.price.toString(),
         location: initialCar.location || "",
-        mileage: initialCar.mileage.toString(),
-        description: initialCar.description,
-        fuel_type: initialCar.fuel_type,
-        transmission: initialCar.transmission,
-        video_url: "", // Reels are separate, but we could handle them if needed
+        mileage: initialCar.mileage?.toString() ?? "",
+        description: initialCar.description || "",
+        fuel_type: canonicalOption(initialCar.fuel_type) || "Petrol",
+        transmission: canonicalOption(initialCar.transmission) || "Automatic",
         status: initialCar.status || "available",
-        featured: initialCar.featured || false,
       });
       setImages(initialCar.images);
     }
@@ -88,16 +88,35 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
     }
   };
 
+  const handleVideoPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!["video/mp4", "video/quicktime"].includes(file.type) || file.size > 100 * 1024 * 1024) {
+      alert(t.videoRejected);
+      return;
+    }
+    setVideo(file);
+    setUploadedVideoUrl("");
+  };
+
   const removeImage = (index: number) => {
     setImages(prev => prev.filter((_, i) => i !== index));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setLoading(true);
     try {
+      let videoUrl = uploadedVideoUrl;
+      if (!initialCar && video && !videoUrl) {
+        videoUrl = (await api.reels.uploadVideo(video)).video_url;
+        setUploadedVideoUrl(videoUrl); // sending the form again does not upload it twice
+      }
       const carData = {
         ...formData,
+        ...(videoUrl ? { video_url: videoUrl } : {}),
         price: parseInt(formData.price),
         year: parseInt(formData.year.toString()),
         mileage: parseInt(formData.mileage),
@@ -111,9 +130,7 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
       }
       onSuccess();
     } catch (error: any) {
-      console.error("Failed to save car:", error);
-      const message = error.response?.data?.error || error.message || "فشل حفظ بيانات السيارة. يرجى المحاولة مرة أخرى.";
-      alert(message);
+      alert(error.message || t.actionFailed);
     } finally {
       setLoading(false);
     }
@@ -125,7 +142,7 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
         <button onClick={onBack} className="p-2 hover:bg-gray-50 rounded-xl transition-colors">
           <ChevronLeft size={24} className="rtl:rotate-180" />
         </button>
-        <h1 className="text-xl font-black text-gray-900 tracking-tight">{t.addCar}</h1>
+        <h1 className="text-xl font-black text-gray-900 tracking-tight">{initialCar ? t.editCar : t.addCar}</h1>
       </header>
       
       {subscriptionsEnabled && userSubscription && !initialCar && (
@@ -193,7 +210,7 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
                 required
                 className="w-full bg-gray-50 border border-gray-100 rounded-2xl py-4 px-6 text-sm font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                 value={formData.year}
-                onChange={e => setFormData({ ...formData, year: parseInt(e.target.value) })}
+                onChange={e => setFormData({ ...formData, year: e.target.value as any })}
               />
             </div>
           </div>
@@ -207,9 +224,19 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
                 onChange={e => setFormData({ ...formData, fuel_type: e.target.value })}
                 required
               >
-                <option value="بنزين">بنزين</option>
-                <option value="سولار">سولار</option>
-                <option value="كهرباء">كهرباء</option>
+                {/* An unusual stored value stays selectable, so editing never changes it. */}
+                {[...new Set([...FUELS, formData.fuel_type])].map(f => <option key={f} value={f}>{optionLabel(f, t)}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2 block">{t.trans}</label>
+              <select
+                className="w-full bg-gray-50 border border-gray-100 rounded-2xl py-4 px-6 text-sm font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/5 appearance-none"
+                value={formData.transmission}
+                onChange={e => setFormData({ ...formData, transmission: e.target.value })}
+                required
+              >
+                {[...new Set([...GEARBOXES, formData.transmission])].map(g => <option key={g} value={g}>{optionLabel(g, t)}</option>)}
               </select>
             </div>
             <div>
@@ -217,7 +244,7 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
               <input
                 type="number"
                 placeholder="0"
-                required
+                required={!initialCar} // optional in the app: editing its listings must not demand it
                 className="w-full bg-gray-50 border border-gray-100 rounded-2xl py-4 px-6 text-sm font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                 value={formData.mileage}
                 onChange={e => setFormData({ ...formData, mileage: e.target.value })}
@@ -230,7 +257,7 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
             <input
               type="text"
               placeholder="المدينة (مثال: القاهرة)"
-              required
+              required={!initialCar}
               className="w-full bg-gray-50 border border-gray-100 rounded-2xl py-4 px-6 text-sm font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/5"
               value={formData.location}
               onChange={e => setFormData({ ...formData, location: e.target.value })}
@@ -248,20 +275,6 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
               <option value="reserved">{t.reserved}</option>
               <option value="sold">{t.sold}</option>
             </select>
-          </div>
-
-          <div className="flex items-center gap-3 bg-gray-50 border border-gray-100 rounded-2xl py-4 px-6">
-            <input
-              type="checkbox"
-              id="featured"
-              className="w-5 h-5 rounded-lg border-gray-300 text-black focus:ring-black"
-              checked={formData.featured}
-              onChange={e => setFormData({ ...formData, featured: e.target.checked })}
-            />
-            <label htmlFor="featured" className="text-sm font-bold text-gray-900 flex items-center gap-2 cursor-pointer">
-              <span>🔥</span>
-              <span>{t.featured}</span>
-            </label>
           </div>
 
           <div>
@@ -304,19 +317,16 @@ export const AddCarScreen: React.FC<AddCarScreenProps> = ({ onBack, onSuccess, t
             </div>
           </div>
 
-          <div>
-            <label className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2 block">{t.uploadVideo}</label>
-            <div className="relative">
-              <Video className="absolute ltr:left-4 rtl:right-4 top-1/2 -translate-y-1/2 text-gray-400" size={20} />
-              <input
-                type="url"
-                placeholder="رابط الفيديو (يوتيوب/MP4)"
-                className="w-full bg-gray-50 border border-gray-100 rounded-2xl py-4 ltr:pl-12 ltr:pr-4 rtl:pr-12 rtl:pl-4 text-sm font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/5"
-                value={formData.video_url}
-                onChange={e => setFormData({ ...formData, video_url: e.target.value })}
-              />
+          {!initialCar && (
+            <div>
+              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2 block">{t.uploadVideo}</label>
+              <label className="w-full bg-gray-50 border border-gray-100 rounded-2xl py-4 px-6 text-sm font-medium text-gray-500 flex items-center gap-3 cursor-pointer">
+                <Video className="text-gray-400 flex-shrink-0" size={20} />
+                <span className="truncate">{video ? video.name : `${t.allowedFormats} (100 MB)`}</span>
+                <input type="file" accept="video/mp4,video/quicktime" className="hidden" onChange={handleVideoPick} />
+              </label>
             </div>
-          </div>
+          )}
         </div>
 
         <button

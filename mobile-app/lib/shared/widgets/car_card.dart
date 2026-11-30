@@ -4,6 +4,7 @@ import 'package:intl/intl.dart' show NumberFormat;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/l10n/app_strings.dart';
+import '../../core/l10n/listing_strings.dart';
 import '../../core/network/api_endpoints.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/relative_time.dart';
@@ -67,13 +68,12 @@ class CarCardWidget extends StatelessWidget {
     return [if (_location.isNotEmpty) _location, if (age != null) age].join(' • ');
   }
 
-  /// Mileage, transmission and fuel exactly as the listing has them.
+  /// Mileage, transmission and fuel, each only when the listing has it.
   String get _specs {
-    final unit = strings.isArabic ? 'كم' : 'km';
     return [
-      '${_number.format(car.mileage)} $unit',
-      if (car.transmission.isNotEmpty) car.transmission,
-      if (car.fuelType.isNotEmpty) car.fuelType,
+      if (car.mileage != null) strings.mileageLabel(car.mileage, _number),
+      if (car.transmission.isNotEmpty) strings.transmissionValueLabel(car.transmission),
+      if (car.fuelType.isNotEmpty) strings.fuelLabel(car.fuelType),
     ].join(' • ');
   }
 
@@ -451,7 +451,7 @@ class CarCardWidget extends StatelessWidget {
                             children: [
                               const Icon(Icons.speed, size: 8, color: AppColors.emeraldAccent),
                               const SizedBox(width: 4),
-                              Opacity(opacity: 0.7, child: Text('${_number.format(car.mileage)} ${strings.km}')),
+                              Opacity(opacity: 0.7, child: Text(strings.mileageLabel(car.mileage, _number))),
                               const Padding(
                                 padding: EdgeInsets.symmetric(horizontal: 4),
                                 child: Opacity(opacity: 0.2, child: Text('|')),

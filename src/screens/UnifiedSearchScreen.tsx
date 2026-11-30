@@ -60,8 +60,7 @@ export const UnifiedSearchScreen: React.FC<UnifiedSearchScreenProps> = ({ onBack
         parts: result.parts && result.parts.length > 0 ? result.parts : undefined,
       }]);
     } catch (error) {
-      console.error("Smart search error:", error);
-      setMessages((prev) => [...prev, { role: "assistant", content: "عذراً، حدث خطأ أثناء معالجة طلبك. يرجى المحاولة مرة أخرى." }]);
+      setMessages((prev) => [...prev, { role: "assistant", content: (error as Error).message }]);
     } finally {
       setIsLoading(false);
     }

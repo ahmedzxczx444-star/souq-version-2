@@ -4,12 +4,16 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/l10n/app_strings.dart';
 import '../../../core/l10n/dealer_strings.dart';
+import '../../../core/l10n/listing_strings.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/car.dart';
+import '../../../shared/models/car_options.dart';
 import '../../../shared/providers/language_provider.dart';
 import '../../dealers/data/dealer_account.dart';
 import '../../dealers/data/dealer_tools_repository.dart';
 import '../../dealers/presentation/manage/dealer_widgets.dart';
+import 'home_screen.dart' show homeDataProvider;
+import 'reels_screen.dart' show reelsProvider;
 
 /// Add or edit a car listing (AddCarScreen.tsx on the site).
 ///
@@ -32,11 +36,12 @@ class _AddCarScreenState extends ConsumerState<AddCarScreen> {
   late final _model = TextEditingController(text: widget.car?.model ?? '');
   late final _year = TextEditingController(text: widget.car?.year.toString() ?? '');
   late final _price = TextEditingController(text: widget.car?.price.toString() ?? '');
-  late final _mileage = TextEditingController(text: widget.car?.mileage.toString() ?? '');
+  late final _mileage = TextEditingController(text: widget.car?.mileage?.toString() ?? '');
   late final _location = TextEditingController(text: widget.car?.location ?? '');
   late final _description = TextEditingController(text: widget.car?.description ?? '');
-  late String _fuel = widget.car?.fuelType ?? 'Petrol';
-  late String _transmission = widget.car?.transmission ?? 'Automatic';
+  // The website also stores Arabic values; both select the same option here.
+  late String _fuel = _orDefault(widget.car?.fuelType, 'Petrol');
+  late String _transmission = _orDefault(widget.car?.transmission, 'Automatic');
   late String _status = widget.car?.status ?? 'available';
   late final _photos = PhotoSelection(stored: widget.car?.images);
 
@@ -47,6 +52,11 @@ class _AddCarScreenState extends ConsumerState<AddCarScreen> {
   bool _busy = false;
 
   bool get _editing => widget.car != null;
+
+  static String _orDefault(String? stored, String fallback) {
+    final value = canonicalCarOption(stored);
+    return value.isEmpty ? fallback : value;
+  }
 
   @override
   void dispose() {
@@ -90,7 +100,7 @@ class _AddCarScreenState extends ConsumerState<AddCarScreen> {
         'model': _model.text.trim(),
         'year': int.parse(_year.text.trim()),
         'price': num.parse(_price.text.trim()),
-        'mileage': num.tryParse(_mileage.text.trim()) ?? 0,
+        'mileage': num.tryParse(_mileage.text.trim()),
         'location': _location.text.trim(),
         'fuel_type': _fuel,
         'transmission': _transmission,
@@ -106,6 +116,9 @@ class _AddCarScreenState extends ConsumerState<AddCarScreen> {
       ref.invalidate(dealerCarsProvider);
       ref.invalidate(dealerStatsProvider);
       ref.invalidate(dealerReelsProvider);
+      // The Home and Reels tabs stay loaded behind this screen.
+      ref.invalidate(homeDataProvider);
+      ref.invalidate(reelsProvider);
       if (!mounted) return;
       showMessage(context, strings.saved);
       context.canPop() ? context.pop() : context.go('/dealer-dashboard');
@@ -184,7 +197,7 @@ class _AddCarScreenState extends ConsumerState<AddCarScreen> {
                   child: LabeledDropdown(
                     label: strings.fuelType,
                     value: _fuel,
-                    items: {for (final f in const ['Petrol', 'Diesel', 'Hybrid', 'Electric']) f: strings.fuelLabel(f)},
+                    items: {for (final f in {...fuelOptions, _fuel}) f: strings.fuelLabel(f)},
                     onChanged: (v) => _fuel = v,
                   ),
                 ),
@@ -193,7 +206,7 @@ class _AddCarScreenState extends ConsumerState<AddCarScreen> {
                   child: LabeledDropdown(
                     label: strings.transmissionLabel,
                     value: _transmission,
-                    items: {for (final t in const ['Automatic', 'Manual']) t: strings.transmissionValueLabel(t)},
+                    items: {for (final t in {...gearboxOptions, _transmission}) t: strings.transmissionValueLabel(t)},
                     onChanged: (v) => _transmission = v,
                   ),
                 ),

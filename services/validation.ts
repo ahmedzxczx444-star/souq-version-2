@@ -44,10 +44,10 @@ export interface CarFields {
   year: number;
   price: number;
   mileage: number | null;
-  location: string | null;
+  location: string;
   fuel_type: string | null;
   transmission: string | null;
-  description: string | null;
+  description: string;
 }
 
 /**
@@ -67,9 +67,10 @@ export function validateCarFields(body: any, now: Date = new Date()): CarFields 
     year,
     price,
     mileage,
-    location: text(body.location, "Location", 100, false),
+    // Stored as "" when left empty: both clients show these on every listing.
+    location: text(body.location, "Location", 100, false) ?? "",
     fuel_type: text(body.fuel_type, "Fuel type", 30, false),
     transmission: text(body.transmission, "Transmission", 30, false),
-    description: text(body.description, "Description", 5000, false),
+    description: text(body.description, "Description", 5000, false) ?? "",
   };
 }

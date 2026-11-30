@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Part } from "../types";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { ChevronLeft, Share2, MapPin, Phone, Hash, Factory, Truck, MessageCircle, CheckCircle2, XCircle } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { toWhatsappLink } from "../../phoneUtils";
@@ -17,11 +18,22 @@ export const PartDetailsScreen: React.FC<PartDetailsScreenProps> = ({ partId, on
   const [loading, setLoading] = useState(true);
   const [activeImage, setActiveImage] = useState(0);
 
-  useEffect(() => {
-    api.parts.getById(partId).then((data) => {
-      setPart(data);
+  const [error, setError] = useState("");
+
+  const fetchPart = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setPart(await api.parts.getById(partId));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
       setLoading(false);
-    });
+    }
+  };
+
+  useEffect(() => {
+    fetchPart();
   }, [partId]);
 
   const handleShare = () => {
@@ -34,6 +46,8 @@ export const PartDetailsScreen: React.FC<PartDetailsScreenProps> = ({ partId, on
       window.open(`https://wa.me/?text=${encodeURIComponent(shareText)}`, "_blank");
     }
   };
+
+  if (error) return <ErrorState message={error} retryLabel="إعادة المحاولة" onRetry={fetchPart} onBack={onBack} />;
 
   if (loading || !part) {
     return (

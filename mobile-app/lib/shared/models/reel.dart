@@ -1,5 +1,7 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import 'json_converters.dart';
+
 part 'reel.freezed.dart';
 part 'reel.g.dart';
 
@@ -17,5 +19,5 @@ class Reel with _$Reel {
     @Default(0) num likes,
   }) = _Reel;
 
-  factory Reel.fromJson(Map<String, dynamic> json) => _$ReelFromJson(json);
+  factory Reel.fromJson(Map<String, dynamic> json) => _$ReelFromJson(withEmptyText(json, const ['caption']));
 }

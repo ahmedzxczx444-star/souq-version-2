@@ -22,9 +22,11 @@ declare global {
 interface AuthScreenProps {
   onSuccess: (user: any, token: string) => void;
   t: any;
+  /** Why the visitor is being asked to log in, when they did not ask to. */
+  notice?: string;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, t }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, t, notice = "" }) => {
   const [isLogin, setIsLogin] = useState(true);
   const [isForgotPassword, setIsForgotPassword] = useState(false);
 
@@ -65,7 +67,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, t }) => {
   const [logo, setLogo] = useState("");
 
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(notice);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {

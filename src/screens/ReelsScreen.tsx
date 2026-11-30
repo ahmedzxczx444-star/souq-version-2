@@ -1,22 +1,32 @@
 import React, { useEffect, useState, useRef } from "react";
-import { Reel } from "../types";
+import { Reel, User } from "../types";
 import { api } from "../services/api";
-import { Heart, Share2, Music2, ShoppingBag } from "lucide-react";
+import { ErrorState } from "../components/ErrorState";
+import { Film, Heart, Loader2, Share2, Music2, ShoppingBag } from "lucide-react";
 import { motion } from "motion/react";
 
 interface ReelsScreenProps {
   onCarClick: (id: number) => void;
   onDealerClick: (id: number) => void;
   initialReelId?: number | null;
+  user: User | null;
+  onLoginRequired: () => void;
+  t: any;
 }
 
-export const ReelsScreen: React.FC<ReelsScreenProps> = ({ onCarClick, onDealerClick, initialReelId }) => {
+export const ReelsScreen: React.FC<ReelsScreenProps> = ({ onCarClick, onDealerClick, initialReelId, user, onLoginRequired, t }) => {
   const [reels, setReels] = useState<Reel[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
+  const viewed = useRef(new Set<number>());
+  const likesInFlight = useRef(new Set<number>());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
-  useEffect(() => {
+  const fetchReels = () => {
+    setLoading(true);
+    setError("");
     api.reels.getAll().then(data => {
       setReels(data);
       if (initialReelId) {
@@ -34,8 +44,20 @@ export const ReelsScreen: React.FC<ReelsScreenProps> = ({ onCarClick, onDealerCl
           }, 0);
         }
       }
-    });
+    }).catch((e) => setError((e as Error).message)).finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    fetchReels();
   }, [initialReelId]);
+
+  // One view per reel and visit, counted when it becomes the one on screen.
+  useEffect(() => {
+    const reel = reels[activeIndex];
+    if (!reel || viewed.current.has(reel.id)) return;
+    viewed.current.add(reel.id);
+    api.reels.view(reel.id).catch(() => {}); // a missed view is not worth interrupting anyone
+  }, [activeIndex, reels]);
 
   useEffect(() => {
     videoRefs.current.forEach((video, i) => {
@@ -54,9 +76,6 @@ export const ReelsScreen: React.FC<ReelsScreenProps> = ({ onCarClick, onDealerCl
     if (!containerRef.current) return;
     const index = Math.round(containerRef.current.scrollTop / containerRef.current.clientHeight);
     setActiveIndex(index);
-    if (reels[index]) {
-      api.reels.view(reels[index].id);
-    }
   };
 
   const handleReelTap = (reel: Reel) => {
@@ -68,24 +87,28 @@ export const ReelsScreen: React.FC<ReelsScreenProps> = ({ onCarClick, onDealerCl
   };
 
   const handleLike = async (reelId: number) => {
-    // Optimistic update
-    setReels(prev => prev.map(r => {
-      if (r.id === reelId) {
-        const isLiked = !!r.is_liked;
-        return {
-          ...r,
-          is_liked: !isLiked,
-          likes: isLiked ? Math.max(0, r.likes - 1) : r.likes + 1
-        };
-      }
-      return r;
+    if (!user) {
+      onLoginRequired();
+      return;
+    }
+    if (likesInFlight.current.has(reelId)) return;
+    likesInFlight.current.add(reelId);
+
+    const setLiked = (liked: boolean) => setReels(prev => prev.map(r => {
+      if (r.id !== reelId || !!r.is_liked === liked) return r;
+      return { ...r, is_liked: liked, likes: liked ? r.likes + 1 : Math.max(0, r.likes - 1) };
     }));
+    const before = !!reels.find(r => r.id === reelId)?.is_liked;
+    setLiked(!before); // shown at once, then corrected by the server's answer
 
     try {
-      await api.reels.like(reelId);
+      const { liked } = await api.reels.like(reelId);
+      setLiked(liked);
     } catch (e) {
-      // Rollback on error
-      api.reels.getAll().then(setReels);
+      setLiked(before);
+      alert((e as Error).message);
+    } finally {
+      likesInFlight.current.delete(reelId);
     }
   };
 
@@ -111,8 +134,31 @@ export const ReelsScreen: React.FC<ReelsScreenProps> = ({ onCarClick, onDealerCl
     }
   };
 
+  if (loading) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-white">
+        <Loader2 className="animate-spin text-gray-400" size={32} />
+      </div>
+    );
+  }
+
+  if (error || reels.length === 0) {
+    return (
+      <div className="h-screen flex flex-col items-center justify-center bg-white px-6">
+        {error ? (
+          <ErrorState message={error} retryLabel={t.retry} onRetry={fetchReels} />
+        ) : (
+          <>
+            <Film size={40} className="text-gray-300 mb-4" />
+            <p className="text-sm font-bold text-gray-500">{t.noReels}</p>
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div 
+    <div
       ref={containerRef}
       onScroll={handleScroll}
       className="h-screen w-full overflow-y-scroll snap-y snap-mandatory bg-white no-scrollbar"

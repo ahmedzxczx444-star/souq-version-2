@@ -664,6 +664,19 @@ void main() {
       expect(repo.bodies.single['status'], 'reserved');
       expect(repo.bodies.single['images'], ['/uploads/cars/old.png']);
     });
+
+    testWidgets('a listing from the website opens with its fuel selected and keeps an unknown mileage', (tester) async {
+      final repo = FakeRepo(account(DealerKind.single));
+      final website = car(9, images: ['/uploads/cars/a.png']).copyWith(fuelType: 'سولار', mileage: null, description: '');
+      await pump(tester, repo, home: AddCarScreen(car: website));
+      expect(find.text('ديزل'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('car-submit')));
+      await tester.pumpAndSettle();
+      expect(repo.calls, ['updateCar:9']);
+      expect(repo.bodies.single['fuel_type'], 'Diesel');
+      expect(repo.bodies.single['mileage'], isNull);
+    });
   });
 
   group('record lists', () {

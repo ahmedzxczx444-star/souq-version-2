@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Car } from "../types";
 import { api } from "../services/api";
 import { CarCard } from "../components/CarCard";
+import { ErrorState } from "../components/ErrorState";
 import { ChevronLeft } from "lucide-react";
 import { motion } from "motion/react";
 
@@ -18,12 +19,23 @@ export const FeaturedCarsScreen: React.FC<FeaturedCarsScreenProps> = ({ onBack, 
   const [cars, setCars] = useState<Car[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    api.cars.getAll().then((data) => {
-      const featured = data.filter(car => car.featured || (car.views + (car.favorites_count || 0)) > 50);
-      setCars(featured);
+  const [error, setError] = useState("");
+
+  const fetchCars = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await api.cars.getAll();
+      setCars(data.filter(car => car.featured || (car.views + (car.favorites_count || 0)) > 50));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
       setLoading(false);
-    });
+    }
+  };
+
+  useEffect(() => {
+    fetchCars();
   }, []);
 
   return (
@@ -44,6 +56,8 @@ export const FeaturedCarsScreen: React.FC<FeaturedCarsScreenProps> = ({ onBack, 
             <div key={i} className="h-64 bg-gray-100 animate-pulse rounded-2xl" />
           ))}
         </div>
+      ) : error ? (
+        <ErrorState message={error} retryLabel={t.retry} onRetry={fetchCars} />
       ) : (
         <div className="grid grid-cols-1 gap-6">
           {cars.map((car) => (

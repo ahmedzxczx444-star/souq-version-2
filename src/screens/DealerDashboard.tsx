@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronLeft, Plus, Edit2, Trash2, User, Mail, Shield, Loader2, Car as CarIcon, Phone, MapPin, MessageCircle, Image as ImageIcon, Zap } from "lucide-react";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { uploadImages } from "../services/imageUpload";
 import { subscriptionsEnabled } from "../constants/config";
 import { PromoteButton } from "../components/PromoteButton";
@@ -26,6 +27,12 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
   const [activeSection, setActiveSection] = useState<'cars' | 'profile'>(initialSection);
   const [isSaving, setIsSaving] = useState(false);
   const [stats, setStats] = useState<any>(null);
+  const [carsError, setCarsError] = useState("");
+  const [profileError, setProfileError] = useState("");
+  // These dealers keep their branches in their own dashboard (as in the app):
+  // sending a list from here would replace those records.
+  const hasBranchManagement = ["multi_branch", "chain"].includes(dealerProfile?.dealer_category || "");
+  const isPartsDealer = dealerProfile?.business_type === "parts_dealer";
 
   useEffect(() => {
     fetchCars();
@@ -43,17 +50,19 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
   };
 
   const fetchCars = async () => {
+    setCarsError("");
     try {
       const data = await api.cars.getDealerCars();
       setCars(data);
     } catch (error) {
-      console.error("Failed to fetch dealer cars:", error);
+      setCarsError((error as Error).message);
     } finally {
       setLoading(false);
     }
   };
 
   const fetchDealerProfile = async () => {
+    setProfileError("");
     try {
       const data = await api.dealers.getProfile();
       setDealerProfile({
@@ -66,7 +75,7 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
         })),
       });
     } catch (error) {
-      console.error("Failed to fetch dealer profile:", error);
+      setProfileError((error as Error).message);
     }
   };
 
@@ -137,15 +146,14 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
         ...dealerProfile,
         phone: toEgyptE164(dealerProfile.phone),
         whatsapp_number: dealerProfile.whatsapp_number ? toEgyptE164(dealerProfile.whatsapp_number) : dealerProfile.whatsapp_number,
-        branches: dealerProfile.branches?.map((b) => ({
+        branches: hasBranchManagement ? undefined : dealerProfile.branches?.map((b) => ({
           ...b,
           phone: b.phone ? toEgyptE164(b.phone) : b.phone,
         })),
       });
       alert("تم تحديث الملف الشخصي بنجاح");
     } catch (error) {
-      console.error("Failed to update profile:", error);
-      alert("فشل تحديث الملف الشخصي");
+      alert((error as Error).message);
     } finally {
       setIsSaving(false);
     }
@@ -158,7 +166,7 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
       await api.cars.delete(id);
       setCars(prev => prev.filter(c => c.id !== id));
     } catch (error) {
-      console.error("Failed to delete car:", error);
+      alert((error as Error).message);
     } finally {
       setDeletingId(null);
     }
@@ -218,8 +226,8 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
           </div>
         </div>
 
-        {/* Section Tabs */}
-        <div className="flex bg-gray-100 p-1 rounded-2xl">
+        {/* Section Tabs (spare-parts dealers keep their items in the parts dashboard) */}
+        <div className={`bg-gray-100 p-1 rounded-2xl ${isPartsDealer ? "hidden" : "flex"}`}>
           <button
             onClick={() => setActiveSection('cars')}
             className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-bold transition-all ${
@@ -268,9 +276,11 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
               <div className="flex justify-center py-12">
                 <Loader2 className="animate-spin text-gray-300" size={32} />
               </div>
+            ) : carsError ? (
+              <ErrorState message={carsError} retryLabel={t.retry} onRetry={() => { setLoading(true); fetchCars(); }} />
             ) : cars.length === 0 ? (
               <div className="bg-white rounded-[32px] p-12 text-center border border-gray-100">
-                <p className="text-gray-400 font-bold">No cars listed yet.</p>
+                <p className="text-gray-400 font-bold">{t.noCarsListed}</p>
               </div>
             ) : (
               <div className="grid gap-4">
@@ -382,6 +392,7 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
                     <input
                       type="text"
                       value={dealerProfile.name}
+                      required
                       onChange={(e) => setDealerProfile({ ...dealerProfile, name: e.target.value })}
                       className="w-full bg-gray-50 border border-gray-100 rounded-2xl px-4 py-3 font-bold text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/5"
                     />
@@ -436,7 +447,7 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
                   </div>
 
                   {/* Branches Section */}
-                  <div className="pt-4 border-t border-gray-100">
+                  <div className={`pt-4 border-t border-gray-100 ${hasBranchManagement ? "hidden" : ""}`}>
                     <div className="flex items-center justify-between mb-4">
                       <h3 className="font-bold text-gray-900">الفروع</h3>
                       <button
@@ -533,7 +544,7 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
                   <div>
                     <label className="text-[10px] font-bold text-gray-400 uppercase mb-1 block">وصف المعرض</label>
                     <textarea
-                      value={dealerProfile.description}
+                      value={dealerProfile.description || ""}
                       onChange={(e) => setDealerProfile({ ...dealerProfile, description: e.target.value })}
                       className="w-full bg-gray-50 border border-gray-100 rounded-2xl px-4 py-3 font-bold text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/5 min-h-[100px]"
                     />
@@ -547,6 +558,8 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ user, onBack, 
                   {isSaving ? <Loader2 className="animate-spin" size={20} /> : "حفظ التغييرات"}
                 </button>
               </form>
+            ) : profileError ? (
+              <ErrorState message={profileError} retryLabel={t.retry} onRetry={fetchDealerProfile} />
             ) : (
               <div className="flex justify-center py-12">
                 <Loader2 className="animate-spin text-gray-300" size={32} />

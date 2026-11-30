@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronLeft, Plus, Loader2, Warehouse, Ship, PackageCheck } from "lucide-react";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { User as UserType } from "../types";
 
 interface ImporterDashboardProps {
@@ -28,15 +29,18 @@ export const ImporterDashboard: React.FC<ImporterDashboardProps> = ({ onBack }) 
   const [showNewWarehouse, setShowNewWarehouse] = useState(false);
   const [newWarehouse, setNewWarehouse] = useState({ name: "", location: "" });
 
+  const [loadError, setLoadError] = useState("");
+
   const load = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [s, w, p] = await Promise.all([api.importer.getShipments(), api.importer.getWarehouses(), api.importer.getPreorders()]);
       setShipments(s);
       setWarehouses(w);
       setPreorders(p);
     } catch (e) {
-      console.error("Failed to load importer dashboard:", e);
+      setLoadError((e as Error).message);
     } finally {
       setLoading(false);
     }
@@ -44,29 +48,40 @@ export const ImporterDashboard: React.FC<ImporterDashboardProps> = ({ onBack }) 
 
   useEffect(() => { load(); }, []);
 
+  /** Runs a change; a refused or failed one says why and keeps what was typed. */
+  const run = async (change: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await change();
+      return true;
+    } catch (e) {
+      alert((e as Error).message);
+      return false;
+    }
+  };
+
   const createShipment = async () => {
     if (!newShipment.reference_code) return;
-    await api.importer.createShipment(newShipment);
+    if (!(await run(() => api.importer.createShipment(newShipment)))) return;
     setNewShipment({ reference_code: "", origin_country: "", carrier: "" });
     setShowNewShipment(false);
     load();
   };
 
   const updateShipmentStatus = async (id: number, status: string) => {
-    await api.importer.updateShipment(id, { status });
+    if (!(await run(() => api.importer.updateShipment(id, { status })))) return;
     load();
   };
 
   const createWarehouse = async () => {
     if (!newWarehouse.name) return;
-    await api.importer.createWarehouse(newWarehouse);
+    if (!(await run(() => api.importer.createWarehouse(newWarehouse)))) return;
     setNewWarehouse({ name: "", location: "" });
     setShowNewWarehouse(false);
     load();
   };
 
   const updatePreorderStatus = async (id: number, status: string) => {
-    await api.importer.updatePreorder(id, status);
+    if (!(await run(() => api.importer.updatePreorder(id, status)))) return;
     load();
   };
 
@@ -99,7 +114,9 @@ export const ImporterDashboard: React.FC<ImporterDashboardProps> = ({ onBack }) 
           ))}
         </div>
 
-        {loading ? (
+        {loadError && !loading ? (
+          <ErrorState message={loadError} retryLabel="إعادة المحاولة" onRetry={load} />
+        ) : loading ? (
           <div className="flex justify-center py-12"><Loader2 className="animate-spin text-gray-300" size={32} /></div>
         ) : section === "shipments" ? (
           <section className="space-y-4">

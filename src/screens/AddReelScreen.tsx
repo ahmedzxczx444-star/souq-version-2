@@ -63,6 +63,10 @@ export const AddReelScreen: React.FC<AddReelScreenProps> = ({ onBack, onSuccess,
         setVideoPreview(URL.createObjectURL(file));
       }
     };
+    video.onerror = () => {
+      window.URL.revokeObjectURL(video.src);
+      setError(t.videoRejected);
+    };
     video.src = URL.createObjectURL(file);
   };
 
@@ -86,8 +90,7 @@ export const AddReelScreen: React.FC<AddReelScreenProps> = ({ onBack, onSuccess,
       });
       onSuccess();
     } catch (error) {
-      console.error("Failed to upload reel:", error);
-      setError("فشل رفع الريلز. يرجى المحاولة مرة أخرى.");
+      setError((error as Error).message);
     } finally {
       setLoading(false);
     }

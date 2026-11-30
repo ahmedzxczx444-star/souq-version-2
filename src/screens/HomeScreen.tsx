@@ -3,6 +3,7 @@ import { Car, Dealer } from "../types";
 import { api } from "../services/api";
 import { CarCard } from "../components/CarCard";
 import { DealerCard } from "../components/DealerCard";
+import { ErrorState } from "../components/ErrorState";
 import { Search, Filter, SlidersHorizontal, Languages, Crown, Trophy, ChevronLeft, X, ChevronDown, Sparkles } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import heroImage from "../assets/hero.jpg";
@@ -33,16 +34,26 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onCarClick, onDealerClic
     maxMileage: ""
   });
 
-  useEffect(() => {
-    const fetchData = async () => {
+  const [error, setError] = useState("");
+
+  const fetchData = async () => {
+    setLoading(true);
+    setError("");
+    try {
       const [carsData, topDealersData] = await Promise.all([
         api.cars.getAll(),
         api.dealers.getAll("top"),
       ]);
       setCars(carsData);
       setTopDealers(topDealersData);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
       setLoading(false);
-    };
+    }
+  };
+
+  useEffect(() => {
     fetchData();
   }, []);
 
@@ -63,8 +74,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onCarClick, onDealerClic
     const carYear = Number(car.year) || 0;
     const matchesMinYear = !filters.minYear || carYear >= Number(filters.minYear);
     
-    const carMileage = Number(car.mileage) || 0;
-    const matchesMaxMileage = !filters.maxMileage || carMileage <= Number(filters.maxMileage);
+    // A listing without a mileage is unknown, not 0 km: a mileage limit leaves it out.
+    const matchesMaxMileage = !filters.maxMileage || (car.mileage !== null && car.mileage <= Number(filters.maxMileage));
 
     return matchesSearch && matchesMinPrice && matchesMaxPrice && matchesCity && matchesMinYear && matchesMaxMileage;
   });
@@ -329,6 +340,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onCarClick, onDealerClic
               <div key={i} className="h-[400px] bg-white/5 animate-pulse rounded-3xl" />
             ))}
           </div>
+        ) : error ? (
+          <ErrorState message={error} retryLabel={t.retry} onRetry={fetchData} />
         ) : (
           <div className="space-y-6">
             {filteredCars.map((car) => (

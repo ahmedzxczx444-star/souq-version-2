@@ -62,7 +62,7 @@ export const PrivacySecurityScreen: React.FC<PrivacySecurityScreenProps> = ({ on
         await api.auth.logoutAll();
         onLogout();
       } catch (e) {
-        console.error("Logout all failed");
+        alert((e as Error).message);
       }
     }
   };

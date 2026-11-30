@@ -13,7 +13,7 @@ _$CarImpl _$$CarImplFromJson(Map<String, dynamic> json) => _$CarImpl(
   model: json['model'] as String,
   year: (json['year'] as num).toInt(),
   price: json['price'] as num,
-  mileage: json['mileage'] as num,
+  mileage: json['mileage'] as num?,
   fuelType: json['fuel_type'] as String,
   transmission: json['transmission'] as String,
   description: json['description'] as String,

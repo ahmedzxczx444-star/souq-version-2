@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronLeft, Plus, Trash2, Loader2, Building2, Users, BarChart3, LayoutGrid } from "lucide-react";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { User as UserType } from "../types";
 import { ChainBranchDashboard } from "./ChainBranchDashboard";
 
@@ -25,8 +26,11 @@ export const ChainDashboard: React.FC<ChainDashboardProps> = ({ onBack }) => {
   const [newEmployee, setNewEmployee] = useState({ email: "", branch_id: "", role: "branch_manager" });
   const [showNewEmployee, setShowNewEmployee] = useState(false);
 
+  const [loadError, setLoadError] = useState("");
+
   const load = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [ov, br, emp] = await Promise.all([
         api.dealerChain.getOverview(),
@@ -37,13 +41,24 @@ export const ChainDashboard: React.FC<ChainDashboardProps> = ({ onBack }) => {
       setBranches(br);
       setEmployees(emp);
     } catch (e) {
-      console.error("Failed to load chain dashboard:", e);
+      setLoadError((e as Error).message);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, []);
+
+  /** Runs a change; a refused or failed one says why and keeps what was typed. */
+  const run = async (change: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await change();
+      return true;
+    } catch (e) {
+      alert((e as Error).message);
+      return false;
+    }
+  };
 
   const createEmployee = async () => {
     if (!newEmployee.email) return;
@@ -66,7 +81,7 @@ export const ChainDashboard: React.FC<ChainDashboardProps> = ({ onBack }) => {
 
   const removeEmployee = async (id: number) => {
     if (!window.confirm("إزالة هذا الموظف؟")) return;
-    await api.dealerEmployees.delete(id);
+    if (!(await run(() => api.dealerEmployees.delete(id)))) return;
     load();
   };
 
@@ -109,7 +124,9 @@ export const ChainDashboard: React.FC<ChainDashboardProps> = ({ onBack }) => {
           ))}
         </div>
 
-        {loading ? (
+        {loadError && !loading ? (
+          <ErrorState message={loadError} retryLabel="إعادة المحاولة" onRetry={load} />
+        ) : loading ? (
           <div className="flex justify-center py-12"><Loader2 className="animate-spin text-gray-300" size={32} /></div>
         ) : section === "overview" ? (
           <section className="space-y-4">

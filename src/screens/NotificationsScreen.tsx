@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Bell, ChevronLeft, CheckCircle2, Clock } from "lucide-react";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { motion } from "motion/react";
 
 interface NotificationsScreenProps {
@@ -16,12 +17,15 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ onBack
     fetchNotifications();
   }, []);
 
+  const [error, setError] = useState("");
+
   const fetchNotifications = async () => {
+    setError("");
     try {
       const data = await api.notifications.getAll();
       setNotifications(data);
     } catch (e) {
-      console.error("Failed to fetch notifications");
+      setError((e as Error).message);
     } finally {
       setLoading(false);
     }
@@ -55,6 +59,8 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ onBack
               <div key={i} className="h-24 bg-white rounded-3xl animate-pulse border border-gray-100" />
             ))}
           </div>
+        ) : error ? (
+          <ErrorState message={error} retryLabel={t.retry} onRetry={() => { setLoading(true); fetchNotifications(); }} />
         ) : notifications.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <div className="w-20 h-20 bg-gray-100 rounded-[32px] flex items-center justify-center mb-6">

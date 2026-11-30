@@ -12,6 +12,10 @@ part 'car.g.dart';
 /// columns (see server.ts `cars.createdAt` in the schema/ORDER BY clauses)
 /// — kept as explicit @JsonKey names rather than a blanket case converter
 /// so this stays correct if the mix ever changes.
+///
+/// Optional text is '' when the listing has none, and [mileage] is null when
+/// it is unknown (not 0 km): one incomplete listing must never stop a whole
+/// list of cars from loading.
 @freezed
 class Car with _$Car {
   const factory Car({
@@ -21,7 +25,7 @@ class Car with _$Car {
     required String model,
     required int year,
     required num price,
-    required num mileage,
+    required num? mileage,
     @JsonKey(name: 'fuel_type') required String fuelType,
     required String transmission,
     required String description,
@@ -44,7 +48,8 @@ class Car with _$Car {
     @JsonKey(name: 'dealer_rating') num? dealerRating,
   }) = _Car;
 
-  factory Car.fromJson(Map<String, dynamic> json) => _$CarFromJson(json);
+  factory Car.fromJson(Map<String, dynamic> json) =>
+      _$CarFromJson(withEmptyText(json, const ['fuel_type', 'transmission', 'description', 'location']));
 }
 
 extension CarDisplayX on Car {

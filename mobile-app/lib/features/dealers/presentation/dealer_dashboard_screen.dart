@@ -12,6 +12,8 @@ import '../../../shared/models/car.dart';
 import '../../../shared/models/user.dart';
 import '../../../shared/providers/auth_provider.dart';
 import '../../../shared/providers/language_provider.dart';
+import '../../cars/presentation/home_screen.dart' show homeDataProvider;
+import '../../cars/presentation/reels_screen.dart' show reelsProvider;
 import '../data/dealer_account.dart';
 import '../data/dealer_tools_repository.dart';
 import '../data/resource_specs.dart';
@@ -420,6 +422,8 @@ class _Listings extends ConsumerWidget {
       await action();
       ref.invalidate(dealerCarsProvider);
       ref.invalidate(dealerStatsProvider);
+      ref.invalidate(homeDataProvider);
+      ref.invalidate(reelsProvider); // a deleted listing takes its reels with it
       if (context.mounted) showMessage(context, success);
     } catch (e) {
       if (context.mounted) showMessage(context, errorMessage(e, strings));

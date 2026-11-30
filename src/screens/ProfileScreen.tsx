@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { User, Settings, Bell, Shield, LogOut, ChevronRight, CreditCard, Crown, Sparkles } from "lucide-react";
+import { User, Settings, Bell, Shield, LogOut, ChevronRight, CreditCard, Crown, Sparkles, Store } from "lucide-react";
 import { api } from "../services/api";
 import { subscriptionsEnabled, dealerCategoriesEnabled, partsMarketplaceEnabled } from "../constants/config";
 
@@ -52,7 +52,12 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ user, onLogout, on
   const menuItems = [
     ...(partsMarketplaceEnabled ? [{ icon: Sparkles, label: "بحث ذكي موحد (سيارات وقطع غيار)", color: "text-emerald-500", onClick: () => onNavigate("unified-search") }] : []),
     { icon: Bell, label: t.notifications, color: "text-blue-500", onClick: () => onNavigate("notifications") },
-    { icon: CreditCard, label: t.myListings, color: "text-emerald-500", onClick: () => user.role === 'dealer' ? goToDealerDashboard() : alert(t.myListings) },
+    // Every dealer manages listings and the showroom profile in the same place; the
+    // dashboard below opens the extra tools of their category.
+    ...(user.role === 'dealer' ? [
+      { icon: CreditCard, label: t.myListings, color: "text-emerald-500", onClick: () => isPartsDealer ? onNavigate("parts-dashboard") : onDealerDashboard('cars') },
+      { icon: Store, label: t.editProfile, color: "text-emerald-600", onClick: () => onDealerDashboard('profile') },
+    ] : []),
     ...(user.role === 'dealer' ? [{ icon: Settings, label: isPartsDealer ? "لوحة تحكم قطع الغيار" : t.dealerDashboard, color: "text-emerald-600", onClick: goToDealerDashboard }] : []),
     ...(subscriptionsEnabled && user.role === 'dealer' ? [{ icon: Crown, label: "خطط الاشتراك", color: "text-amber-500", onClick: () => onNavigate("subscription-plans") }] : []),
     { icon: Shield, label: t.privacy, color: "text-purple-500", onClick: () => onNavigate("privacy-security") },

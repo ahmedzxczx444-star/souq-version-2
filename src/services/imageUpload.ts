@@ -3,6 +3,8 @@
 // paths instead of inline images. The server accepts JPEG, PNG or WebP up to
 // 5 MB each and checks the bytes itself.
 
+import { readJson, request } from "./api";
+
 const MAX_SIDE = 2048;
 const TARGET_BYTES = 1.5 * 1024 * 1024;
 const SERVER_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -48,13 +50,10 @@ export async function uploadImages(files: File[]): Promise<string[]> {
     form.append("images", prepared, name);
   }
   const token = localStorage.getItem("token");
-  const res = await fetch("/api/cars/upload", {
+  const res = await request("/api/cars/upload", {
     method: "POST",
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     body: form,
   });
-  let data: any = null;
-  try { data = await res.json(); } catch { /* not JSON */ }
-  if (!res.ok) throw new Error(data?.error || "Failed to upload the photos");
-  return data.images as string[];
+  return (await readJson(res)).images as string[];
 }

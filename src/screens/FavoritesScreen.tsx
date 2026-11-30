@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Car } from "../types";
 import { api } from "../services/api";
 import { CarCard } from "../components/CarCard";
+import { ErrorState } from "../components/ErrorState";
 import { Heart } from "lucide-react";
 import { motion } from "motion/react";
 
@@ -17,11 +18,21 @@ export const FavoritesScreen: React.FC<FavoritesScreenProps> = ({ onCarClick, fa
   const [cars, setCars] = useState<Car[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    api.favorites.getAll().then((data) => {
-      setCars(data);
+  const [error, setError] = useState("");
+
+  const fetchCars = async () => {
+    setError("");
+    try {
+      setCars(await api.favorites.getAll());
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
       setLoading(false);
-    });
+    }
+  };
+
+  useEffect(() => {
+    fetchCars();
   }, [favorites]);
 
   return (
@@ -37,6 +48,8 @@ export const FavoritesScreen: React.FC<FavoritesScreenProps> = ({ onCarClick, fa
             <div key={i} className="h-64 bg-gray-200 animate-pulse rounded-2xl" />
           ))}
         </div>
+      ) : error ? (
+        <ErrorState message={error} retryLabel={t.retry} onRetry={() => { setLoading(true); fetchCars(); }} />
       ) : cars.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 text-center">
           <div className="w-20 h-20 bg-gray-100 rounded-full flex items-center justify-center mb-4">

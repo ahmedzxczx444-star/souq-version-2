@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { Car, Dealer, User } from "../types";
-import { api } from "../services/api";
+import { api, ApiError } from "../services/api";
 import { ChevronLeft, Heart, Share2, MapPin, Phone, Info, Calendar, Gauge, Fuel, Settings2, MessageCircle } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { toWhatsappLink } from "../../phoneUtils";
+import { ErrorState } from "../components/ErrorState";
+import { mileageLabel, optionLabel } from "../constants/carOptions";
 
 interface DetailsScreenProps {
   carId: number;
@@ -20,11 +22,23 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({ carId, onBack, onD
   const [loading, setLoading] = useState(true);
   const [activeImage, setActiveImage] = useState(0);
 
-  useEffect(() => {
-    api.cars.getById(carId).then((data) => {
-      setCar(data);
+  const [error, setError] = useState<{ message: string; canRetry: boolean } | null>(null);
+
+  const fetchCar = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setCar(await api.cars.getById(carId));
+    } catch (e) {
+      const gone = e instanceof ApiError && e.status === 404;
+      setError({ message: gone ? t.carUnavailable : (e as Error).message, canRetry: !gone });
+    } finally {
       setLoading(false);
-    });
+    }
+  };
+
+  useEffect(() => {
+    fetchCar();
   }, [carId]);
 
   const handleShare = () => {
@@ -52,6 +66,10 @@ ${carUrl}`;
     }
   };
 
+  if (error) {
+    return <ErrorState message={error.message} retryLabel={t.retry} onRetry={error.canRetry ? fetchCar : undefined} onBack={onBack} />;
+  }
+
   if (loading || !car) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-white">
@@ -60,13 +78,11 @@ ${carUrl}`;
     );
   }
 
-  const transmissionLabels: Record<string, string> = { Automatic: "أوتوماتيك", Manual: "يدوي" };
-
   const specs = [
     { icon: Calendar, label: t.year, value: car.year },
-    { icon: Gauge, label: t.mileage, value: `${car.mileage.toLocaleString()} كم` },
-    { icon: Fuel, label: t.fuel, value: car.fuel_type },
-    { icon: Settings2, label: t.trans, value: transmissionLabels[car.transmission] || car.transmission },
+    { icon: Gauge, label: t.mileage, value: mileageLabel(car.mileage, t) },
+    { icon: Fuel, label: t.fuel, value: optionLabel(car.fuel_type, t) },
+    { icon: Settings2, label: t.trans, value: optionLabel(car.transmission, t) },
   ];
 
   return (
@@ -217,7 +233,7 @@ ${carUrl}`;
               href={`${whatsappLink}?text=${encodeURIComponent(`السلام عليكم، أنا مهتم بسيارة ${car.make} ${car.model} ${car.year} موديل الموجودة على أسواق السيارات.
 السعر: ${car.price.toLocaleString()} ج.م
 الرابط: ${window.location.origin}/car/${car.id}
-الصورة: ${car.images[0]}`)}`}
+الصورة: ${new URL(car.images[0] || "/", window.location.origin).href}`)}`}
               target="_blank"
               rel="noopener noreferrer"
               className="flex-1 bg-emerald-600 text-white font-bold py-4 rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-emerald-200"
@@ -227,13 +243,15 @@ ${carUrl}`;
             </a>
           );
         })()}
-        <a
-          href={`tel:${car.dealer_phone}`}
-          className="flex-1 bg-black text-white font-bold py-4 rounded-2xl flex items-center justify-center gap-2 shadow-xl shadow-black/20"
-        >
-          <Phone size={20} />
-          {t.contact}
-        </a>
+        {car.dealer_phone && (
+          <a
+            href={`tel:${car.dealer_phone}`}
+            className="flex-1 bg-black text-white font-bold py-4 rounded-2xl flex items-center justify-center gap-2 shadow-xl shadow-black/20"
+          >
+            <Phone size={20} />
+            {t.contact}
+          </a>
+        )}
       </div>
     </div>
   );

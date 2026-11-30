@@ -63,10 +63,14 @@ export const AdminReportsPanel: React.FC = () => {
     if (action !== "none" && !window.confirm(`تأكيد: ${ACTION_LABELS[action]}؟`)) return;
     setBusyId(report.id);
     setError(null);
-    const res = await api.admin.resolveReport(report.id, status, action);
-    setBusyId(null);
-    if (res.error) setError(res.error);
-    else load();
+    try {
+      await api.admin.resolveReport(report.id, status, action);
+      load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const canHide = (type: string) => ["car", "part", "reel"].includes(type);

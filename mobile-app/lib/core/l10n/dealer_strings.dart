@@ -105,21 +105,6 @@ extension DealerStrings on AppStrings {
   String get hiddenByAdmin => _t('مخفي من الإدارة', 'Hidden by admin');
   String get nothingHere => _t('لا توجد بيانات بعد', 'Nothing here yet');
 
-  String fuelLabel(String value) {
-    switch (value) {
-      case 'Diesel':
-        return _t('ديزل', 'Diesel');
-      case 'Hybrid':
-        return _t('هايبرد', 'Hybrid');
-      case 'Electric':
-        return _t('كهرباء', 'Electric');
-      default:
-        return _t('بنزين', 'Petrol');
-    }
-  }
-
-  String transmissionValueLabel(String value) => value == 'Manual' ? _t('يدوي', 'Manual') : _t('أوتوماتيك', 'Automatic');
-
   String carStatusLabel(String value) {
     switch (value) {
       case 'reserved':

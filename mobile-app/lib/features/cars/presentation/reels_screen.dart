@@ -20,7 +20,10 @@ import '../../../shared/widgets/web_layout.dart';
 import '../../moderation/data/moderation_repository.dart';
 import '../../moderation/presentation/report_sheet.dart';
 
-final reelsProvider = FutureProvider.autoDispose((ref) => ref.watch(dealerRepositoryProvider).getAllReels());
+final reelsProvider = FutureProvider.autoDispose((ref) {
+  ref.watch(authProvider); // likes belong to the signed-in account
+  return ref.watch(dealerRepositoryProvider).getAllReels();
+});
 
 /// `video_player` ships implementations for Android, iOS, macOS and web only.
 /// Everywhere else (Windows, Linux) there is no decoder, so the post offers

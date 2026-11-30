@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronLeft, Plus, Trash2, Loader2, Wrench, Tag, ShieldCheck } from "lucide-react";
 import { api } from "../services/api";
+import { ErrorState } from "../components/ErrorState";
 import { User as UserType } from "../types";
 
 interface OfficialAgentDashboardProps {
@@ -22,15 +23,18 @@ export const OfficialAgentDashboard: React.FC<OfficialAgentDashboardProps> = ({ 
   const [showNewOffer, setShowNewOffer] = useState(false);
   const [newOffer, setNewOffer] = useState({ title: "", description: "", discount_percent: "" });
 
+  const [loadError, setLoadError] = useState("");
+
   const load = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [sc, of, wr] = await Promise.all([api.officialAgent.getServiceCenters(), api.officialAgent.getOffers(), api.officialAgent.getWarranties()]);
       setServiceCenters(sc);
       setOffers(of);
       setWarranties(wr);
     } catch (e) {
-      console.error("Failed to load official agent dashboard:", e);
+      setLoadError((e as Error).message);
     } finally {
       setLoading(false);
     }
@@ -38,9 +42,20 @@ export const OfficialAgentDashboard: React.FC<OfficialAgentDashboardProps> = ({ 
 
   useEffect(() => { load(); }, []);
 
+  /** Runs a change; a refused or failed one says why and keeps what was typed. */
+  const run = async (change: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await change();
+      return true;
+    } catch (e) {
+      alert((e as Error).message);
+      return false;
+    }
+  };
+
   const createCenter = async () => {
     if (!newCenter.name || !newCenter.address) return;
-    await api.officialAgent.createServiceCenter(newCenter);
+    if (!(await run(() => api.officialAgent.createServiceCenter(newCenter)))) return;
     setNewCenter({ name: "", address: "", phone: "" });
     setShowNewCenter(false);
     load();
@@ -48,13 +63,13 @@ export const OfficialAgentDashboard: React.FC<OfficialAgentDashboardProps> = ({ 
 
   const deleteCenter = async (id: number) => {
     if (!window.confirm("حذف مركز الخدمة؟")) return;
-    await api.officialAgent.deleteServiceCenter(id);
+    if (!(await run(() => api.officialAgent.deleteServiceCenter(id)))) return;
     load();
   };
 
   const createOffer = async () => {
     if (!newOffer.title) return;
-    await api.officialAgent.createOffer({ ...newOffer, discount_percent: newOffer.discount_percent ? Number(newOffer.discount_percent) : null });
+    if (!(await run(() => api.officialAgent.createOffer({ ...newOffer, discount_percent: newOffer.discount_percent ? Number(newOffer.discount_percent) : null })))) return;
     setNewOffer({ title: "", description: "", discount_percent: "" });
     setShowNewOffer(false);
     load();
@@ -62,7 +77,7 @@ export const OfficialAgentDashboard: React.FC<OfficialAgentDashboardProps> = ({ 
 
   const deleteOffer = async (id: number) => {
     if (!window.confirm("حذف هذا العرض؟")) return;
-    await api.officialAgent.deleteOffer(id);
+    if (!(await run(() => api.officialAgent.deleteOffer(id)))) return;
     load();
   };
 
@@ -95,7 +110,9 @@ export const OfficialAgentDashboard: React.FC<OfficialAgentDashboardProps> = ({ 
           ))}
         </div>
 
-        {loading ? (
+        {loadError && !loading ? (
+          <ErrorState message={loadError} retryLabel="إعادة المحاولة" onRetry={load} />
+        ) : loading ? (
           <div className="flex justify-center py-12"><Loader2 className="animate-spin text-gray-300" size={32} /></div>
         ) : section === "service-centers" ? (
           <section className="space-y-4">

@@ -5,7 +5,7 @@ export interface Car {
   model: string;
   year: number;
   price: number;
-  mileage: number;
+  mileage: number | null;
   fuel_type: string;
   transmission: string;
   description: string;

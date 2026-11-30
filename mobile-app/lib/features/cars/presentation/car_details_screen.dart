@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/l10n/app_strings.dart';
+import '../../../core/l10n/listing_strings.dart';
 import '../../../core/l10n/market_strings.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/phone_utils.dart';
@@ -201,9 +202,9 @@ class _CarDetailsScreenState extends ConsumerState<CarDetailsScreen> {
                         Row(
                           children: [
                             _Spec(icon: Icons.calendar_today_outlined, label: strings.year, value: '${car.year}'),
-                            _Spec(icon: Icons.speed_rounded, label: strings.mileage, value: '${_priceFormat.format(car.mileage)}'),
-                            _Spec(icon: Icons.local_gas_station_outlined, label: strings.fuel, value: car.fuelType),
-                            _Spec(icon: Icons.settings_outlined, label: strings.trans, value: car.transmission),
+                            _Spec(icon: Icons.speed_rounded, label: strings.mileage, value: strings.mileageLabel(car.mileage, _priceFormat)),
+                            _Spec(icon: Icons.local_gas_station_outlined, label: strings.fuel, value: strings.fuelLabel(car.fuelType)),
+                            _Spec(icon: Icons.settings_outlined, label: strings.trans, value: strings.transmissionValueLabel(car.transmission)),
                           ],
                         ),
                         const SizedBox(height: 24),

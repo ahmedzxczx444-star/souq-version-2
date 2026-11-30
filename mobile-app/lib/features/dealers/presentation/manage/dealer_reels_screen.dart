@@ -8,6 +8,7 @@ import '../../../../core/network/api_endpoints.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/relative_time.dart';
 import '../../../../shared/providers/language_provider.dart';
+import '../../../cars/presentation/reels_screen.dart' show reelsProvider;
 import '../../data/dealer_account.dart';
 import '../../data/dealer_tools_repository.dart';
 import 'dealer_widgets.dart';
@@ -38,6 +39,7 @@ class DealerReelsScreen extends ConsumerWidget {
           final posted = await showDialog<bool>(context: context, builder: (_) => const _NewReelDialog());
           if (posted == true) {
             ref.invalidate(dealerReelsProvider);
+            ref.invalidate(reelsProvider);
             if (context.mounted) showMessage(context, strings.saved);
           }
         },
@@ -108,6 +110,7 @@ class DealerReelsScreen extends ConsumerWidget {
                           await ref.read(dealerToolsRepositoryProvider).deleteReel(reel.id);
                           ref.invalidate(dealerReelsProvider);
                           ref.invalidate(dealerStatsProvider);
+                          ref.invalidate(reelsProvider);
                           if (context.mounted) showMessage(context, strings.deleted);
                         } catch (e) {
                           if (context.mounted) showMessage(context, errorMessage(e, strings));

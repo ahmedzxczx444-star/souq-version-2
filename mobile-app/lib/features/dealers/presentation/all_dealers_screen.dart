@@ -8,6 +8,7 @@ import '../../../shared/providers/language_provider.dart';
 import '../../../shared/widgets/dealer_card.dart';
 import '../../../shared/widgets/web_layout.dart';
 import '../../moderation/data/moderation_repository.dart';
+import 'manage/dealer_widgets.dart' show ErrorView, errorMessage;
 
 final _allDealersProvider = FutureProvider.autoDispose((ref) => ref.watch(dealerRepositoryProvider).getAll());
 
@@ -40,6 +41,12 @@ class AllDealersScreen extends ConsumerWidget {
                   if (dealersAsync.isLoading && !dealersAsync.hasValue)
                     for (var i = 0; i < 4; i++)
                       const Padding(padding: EdgeInsets.only(bottom: 16), child: WebSkeleton(height: 192, radius: 24))
+                  else if (dealersAsync.hasError && !dealersAsync.hasValue)
+                    ErrorView(
+                      message: errorMessage(dealersAsync.error!, strings),
+                      strings: strings,
+                      onRetry: () => ref.invalidate(_allDealersProvider),
+                    )
                   else
                     for (final dealer in dealers)
                       Padding(
