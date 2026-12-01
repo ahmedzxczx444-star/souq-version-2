@@ -40,9 +40,30 @@ const ARABIC_INDIC_DIGITS: Record<string, string> = {
   "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
 };
 
+// A search normalises the same texts for every listing (its description, and
+// every known model name), which took most of a search's time. The result only
+// depends on the text, so it is remembered, up to a fixed total size.
+const NORMALIZED_MAX_CHARS = 16_000_000;
+const normalized = new Map<string, string>();
+let normalizedChars = 0;
+
 export function normalizeText(input: string): string {
   if (!input) return "";
-  let s = input.toString().trim().toLowerCase();
+  const text = input.toString();
+  const known = normalized.get(text);
+  if (known !== undefined) return known;
+  const result = computeNormalizedText(text);
+  if (normalizedChars + text.length + result.length > NORMALIZED_MAX_CHARS) {
+    normalized.clear();
+    normalizedChars = 0;
+  }
+  normalized.set(text, result);
+  normalizedChars += text.length + result.length;
+  return result;
+}
+
+function computeNormalizedText(input: string): string {
+  let s = input.trim().toLowerCase();
   s = s.replace(ARABIC_DIACRITICS, "");
   s = s.replace(/ـ/g, ""); // tatweel
   s = s.replace(/[إأآٱ]/g, "ا");

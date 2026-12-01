@@ -1,129 +1,397 @@
 # Asuaq Cars operations runbook
 
-Procedures for the production service on Railway. **Every step marked
-"owner approval" changes production and must not be run without the owner's
-explicit go-ahead for that step.** Nothing in this file is run automatically.
+How to run, protect and recover the production service. This repository is
+public: never write secrets, email addresses, internal IDs or account details
+here. Current facts are in
+[PRODUCTION-INFRASTRUCTURE-REPORT.md](PRODUCTION-INFRASTRUCTURE-REPORT.md);
+launch steps are in [LAUNCH-PLAYBOOK.md](LAUNCH-PLAYBOOK.md).
 
-Production facts (read-only audit, 27 Nov 2026): service `souq-version-2`,
-volume `souq-version-2-volume` (5 GB) mounted at `/data`, database
-`/data/automarket.db` (SQLite, rollback journal), uploads in `/data/uploads`,
-deploys from GitHub `main`. The database, every uploaded file and the
-on-volume backups share that one volume.
+## 0. The production data rule
+
+**All existing production data stays exactly as it is, including demo and test
+records.** Do not delete, hide, suspend, edit or "clean up" existing accounts,
+dealers, listings, reels, badges or files. Do not run seed, cleanup or test
+scripts against production, and do not create test records there. No step in
+this file is an exception. Only the owner can change this rule.
+
+When checking production, do not open existing listings or reels: that adds to
+their view counts. Use the home page, the public lists, a listing number that
+does not exist, or `node ops/monitoring/check-site.mjs full`.
+
+Every step marked **(owner)** changes production, or needs the owner's own
+accounts. Do it only with the owner's clear approval for that step.
 
 ## 1. Backups
 
-Targets: **RPO 24 hours** (at most one day of changes lost) and **RTO 1 hour**
-(service back within an hour of deciding to restore).
+Railway's own volume backups **are not available on the current plan** (Hobby:
+the limit is 0 backups). Backups therefore come from the application.
 
-| Layer | What | How often | Kept | Status |
-| --- | --- | --- | --- | --- |
-| Railway volume backups | Whole `/data` volume (database, uploads, `backups/`) | Daily | 7 daily + 4 weekly | **Not verified: needs owner approval to enable** |
-| Application backup | Consistent SQLite copy + uploads archive + manifest in `/data/backups` | Daily, and before every deploy or data change | 14 days on the volume | Tooling exists (`C:\Users\dell\souq-backups\tools-v2`); run manually so far |
-| Off-volume copy | The application backup downloaded and verified on a PC, then copied to a second place (external drive or cloud storage) | Weekly, and before any data change | 8 weeks | Last done 17 Oct 2026 |
+| Layer | What | When | Kept |
+| --- | --- | --- | --- |
+| Automatic (`services/backup.ts`, part of the server) | Consistent SQLite copy, checked with `integrity_check`, plus every uploaded file and a manifest (checksum, row counts) in `/data/backups/auto/<UTC time>/` | About every 24 hours. The first runs one minute after a start if none is recent; failures are retried every hour | The newest 7, plus the newest of each of the previous 4 weeks (Monday to Sunday, UTC) |
+| Off-site copy (`ops/offsite/`) | The newest automatic backup, downloaded and verified on another computer | Daily, once the owner installs the task (1.2) | 35 days, and always at least the newest 7 |
+| Manual (kept on the owner's computer) | A one-off copy in `/data/backups`, then downloaded and verified | Before risky work | Until the owner removes it |
 
-### 1.1 Application backup (owner approval: writes three new files in `/data/backups`)
+- Automatic backups start with the first deploy that contains them
+  (`AUTO_BACKUPS=false` turns them off). They only read the live data, and only
+  ever delete expired folders inside `/data/backups/auto`.
+- The copy is safe while the site is in use: it uses SQLite's online backup,
+  so it contains every committed change, also in WAL mode.
+- Uploaded files never change, so each backup links to them instead of copying
+  them. A file deleted from the site takes up space until the last backup that
+  holds it expires.
+- A backup gets its final name only after it passes its checks. A folder
+  starting with `.partial-` is not a backup.
+- **Automatic backups are on the same volume as the live data.** They protect
+  against mistakes and damaged data, not against losing the volume. The
+  off-site copy protects against that.
+- **Privacy:** a deleted account's data can remain in automatic and off-site
+  backups for about five weeks, or longer if backups stop, because the newest
+  7 are always kept. Manual backups do not expire. The published privacy
+  policy does not mention backups yet. The wording is the owner's decision.
 
-Git Bash, from `C:\Users\dell\souq-backups\tools-v2` (see its README):
+### 1.1 Check the backups
 
-```bash
-export SOUQ_RAILWAY_PROJECT=<project id> SOUQ_RAILWAY_ENVIRONMENT=<environment id> SOUQ_RAILWAY_SERVICE=<service id>
-bash inspect.sh          # read-only: volume mounted, server holds /data/automarket.db, free space
-bash run-backup.sh       # SQLite online backup (consistent), uploads tar.gz, manifest with SHA-256s
-bash download.sh <file> <sha256>       # database, uploads archive, manifest
-node verify-local.cjs <folder>/manifest-<stamp>.json <manifest sha256>
-node restore-test.cjs <folder>/manifest-<stamp>.json
-```
+- **All are recent:** `node ops/monitoring/check-site.mjs full` passes.
+  `/api/health` shows `"backup":"ok"` when the newest one is at most 26 hours
+  old, `"pending"` during the first hour after a start, and `"late"` after that.
+- **Server log:** one line starting `[backup]` after each backup. A failure is
+  logged as `[backup] failed:` and `[ALERT] backup:`.
+- **Off-site:** `last-run.json` in the destination folder shows `"ok": true`
+  with a recent date.
 
-The backup is consistent because it uses SQLite's online backup API on a
-read-only connection, and the manifest records `integrity_check`, the schema
-hash and row counts. A backup counts only after `verify-local.cjs` passes on
-the PC and the files are copied to a second place. Never delete or overwrite
-an existing backup; each run writes new, time-stamped files.
+### 1.2 Set up the off-site copy (owner)
 
-### 1.2 Railway checklist (owner approval)
+On a computer that has this repository, Node.js, and a signed-in Railway CLI:
 
-1. Railway dashboard → project `charismatic-ambition` → service `souq-version-2` → Volume → **Backups**: enable a daily schedule; set retention (7 daily, 4 weekly).
-2. Confirm the first scheduled backup appears the next day.
-3. Restore drill once a quarter: restore the newest volume backup **into a staging service** (section 3), never over production, and check counts against the newest manifest.
-4. Watch volume usage: uploads pause at `UPLOAD_MIN_FREE_MB` (default 512 MB free). Grow the volume before it gets there.
+1. Create `%USERPROFILE%\souq-backups\offsite-config.json`, as described at
+   the top of `ops/offsite/pull-backup.mjs`. Never commit it.
+2. Run it once: `node ops/offsite/pull-backup.mjs`. It must end with `OK`.
+3. Test it: `node ops/offsite/restore-test.mjs <destination>\<backup name>`.
+4. Install the daily task:
+   `powershell -ExecutionPolicy Bypass -File ops\offsite\install-task.ps1`.
+   It runs at 14:00, or as soon as possible afterwards if the computer was
+   off, while you are signed in to Windows. A message box appears if it fails.
+   `-Remove` removes the task and keeps the copies.
 
-## 2. Disaster recovery
+The copies contain personal data. Keep the folder private (BitLocker is
+recommended), and do not put it in a shared folder. The script only reads on
+the server. To be safe even if this computer is lost, also copy a recent
+backup folder to an encrypted drive regularly.
 
-| Situation | Action |
+If the computer is often off, the alternative is a separate storage service
+such as a Railway bucket. It costs money and needs its own credentials, so it
+is the owner's decision.
+
+### 1.3 Test a restore (quarterly, and before risky work)
+
+`node ops/offsite/restore-test.mjs <backup folder>` checks the backup, copies
+it to a temporary folder, starts this version of the server on the copy with
+every external key blank, and checks that it serves all public listings,
+dealers and photos. It never contacts production, only reads the backup, and
+deletes the temporary copy. `RESTORE TEST: PASSED` is the only acceptable result.
+
+Test with the version of the code that production runs.
+
+### 1.4 Restore production (owner)
+
+Do this only when the live data is damaged or lost. **Anything saved after the
+chosen backup will be lost**, so agree on the backup first.
+
+1. Stop changes and save the current state before replacing anything. If the
+   database can still be read, make a manual backup. Otherwise download
+   `automarket.db` and any `automarket.db-journal`, `-wal` or `-shm` file.
+2. Choose the newest backup from before the damage, and run the restore test
+   (1.3) on a downloaded copy.
+3. Stop the service: Railway → the service → the latest deployment → **Remove**.
+   The volume and its data are kept. The database must not be replaced while
+   the server is using it.
+4. On the volume, rename the damaged `automarket.db`, and any `-journal`,
+   `-wal` or `-shm` file beside it, to names such as
+   `automarket.db.damaged-<date>`. **Do not delete them.** A leftover journal
+   beside a restored database can damage it.
+5. Upload the backup's `automarket.db` as `/data/automarket.db`. Check that its
+   size and SHA-256 match `manifest.json`. **Accounts deleted after the backup
+   was made come back with it.** If the saved database can be read, a deleted
+   account has the same id there, with an address ending in
+   `@deleted.invalid`. Make a list of these accounts before the site is public
+   again, and delete them again.
+6. Put back only the missing uploaded files. Do not overwrite or delete
+   existing ones.
+7. Deploy the same commit again. Check `/api/health`, then compare the public
+   lists with the backup's `manifest.json`. (The manifest also counts hidden
+   and inactive records, so its totals can be higher.)
+8. Keep the damaged files until the owner agrees they are no longer needed.
+
+Steps 4 to 6 need file access to the volume while the service is stopped
+(`railway volume files`). **This procedure has not been tried on production.**
+The restore itself has been tested on a separate copy. Practise steps 3 to 7
+on a separate test service first. If you cannot do them safely, stop and ask
+Railway support before changing anything.
+
+If the volume itself is lost, first ask Railway support whether it can be
+recovered. If not, create a volume mounted at `/data` and restore an off-site
+copy to it before starting the server.
+
+## 2. Railway configuration
+
+| Setting | Required value |
 | --- | --- |
-| Bad deploy, data intact | Railway → Deployments → redeploy the previous successful deployment. Data is on the volume and survives. |
-| Database damaged or wrongly changed | 1) Stop writes: put the service in maintenance (scale to 0 or redeploy with a maintenance flag). 2) Take a copy of the damaged file for analysis. 3) Restore the newest verified backup file to `/data/automarket.db` (and `/data/uploads` from its archive if needed). 4) Start the service; check `/api/health`, log in as admin, check counts against the manifest. |
-| Volume lost | Create a new volume at `/data`, restore the Railway volume backup (or the newest off-volume copy), redeploy. The server refuses to start on an empty database without `SEED_DEMO_DATA`, which protects against starting on the wrong volume. |
-| Secret leaked (JWT, Brevo, Gemini) | Rotate it in Railway variables (owner approval) and redeploy. A new `JWT_SECRET` signs everyone out. |
+| Source | GitHub `main`; a push to `main` deploys |
+| Build | The `Dockerfile` in the repository root |
+| Start command | None (the Dockerfile sets it) |
+| Volume | The existing one, mounted at `/data`. Never create, detach, replace or wipe it |
+| Database, uploads | `/data/automarket.db`, `/data/uploads` (set by the Dockerfile) |
+| Health check | `/api/health`, 120 seconds |
+| Restart policy | On failure, at least 5 retries (10 today) |
+| Replicas | **1.** A volume-backed service cannot run several, and SQLite needs a single server writing to it |
+| Sleep when idle | Off |
 
-Every restore needs owner approval and is announced to dealers if data is lost.
+**`railway.json` is being retired.** Railway's documentation gives
+**1 January 2027** as the last day it is read; its command-line tool still says
+1 December 2026. If the file stops being read, the saved service settings
+apply. As checked on 30 November 2026:
 
-## 3. Staging environment (proposal, owner approval to create)
+- The saved builder is *Railpack*, but Railway's documentation says a
+  `Dockerfile` in the root is detected automatically.
+- The health check path, restart policy (on failure, 10 retries), single
+  replica and volume are also in the saved settings. The health check timeout
+  would be Railway's default of 300 seconds.
+- If the wrong builder were ever used, the server would refuse to start rather
+  than run without production mode, or with its data outside the volume.
 
-- A second Railway **environment** `staging` in the same project, with its own `souq-version-2` service, **its own volume** at `/data`, and its own variables.
-- Deploys from a `staging` branch; production keeps deploying from `main` only after staging passes.
-- Variables: its own `JWT_SECRET`; `SEED_DEMO_DATA=true`; `ADMIN_EMAIL`/`ADMIN_PASSWORD` for a staging-only admin; Brevo key restricted to test recipients or a separate sender; no production secrets.
-- Never copy production data into staging, except an anonymised restore drill that is deleted afterwards.
-- The mobile app points at staging with `--dart-define=API_BASE_URL=https://<staging domain>` for test builds.
+So losing the file should not break the next deploy. To remove the remaining
+doubt, do this **(owner)** before the next deploy: Railway → the service →
+**Settings** → set the builder to **Dockerfile** (path `Dockerfile`) and the
+health check timeout to **120** seconds. Review the changes before applying
+them. Confirm that nothing about the **volume** changes. Applying them may
+redeploy the service, which causes a short interruption.
 
-## 4. Administrator account migration (F-00, F-13; owner approval)
+**Never run `railway config migrate`, `config apply` or `cutover` for this
+service.** A trial of `migrate` dropped the restart policy and left out the
+volume.
 
-The only administrator uses `admin@automarket.com`, a domain the owner does not
-control. Since this remediation, administrators can no longer reset their
-password by email, so the address is no longer a takeover path, but the
-account still needs an address the owner controls.
+Deploys cause a short interruption, because Railway never runs two versions on
+one volume at the same time. Railway checks `/api/health` only during a deploy.
+After that, section 6 applies.
 
-1. Choose an owner-controlled address on `souq-elsyrat.com` (or another domain the owner controls) and confirm mail arrives there.
-2. Take and verify a backup (section 1.1).
-3. Update the admin row's email to the new address (one `UPDATE users SET email = ? WHERE role = 'super_admin'`, run once, inside the container, after the backup). Then set Railway `ADMIN_EMAIL` to the same new address, so the startup bootstrap recognises the account. The order matters: changing the variable first would create a second administrator.
-4. Log in with the new address and the current password; change the password in the dashboard.
-5. Remove `ADMIN_PASSWORD` and `ADMIN_PASSWORD_FORCE_RESET` from Railway variables; redeploy; confirm the log shows no reset and the admin can still log in.
-6. Recovery from now on: set `ADMIN_PASSWORD` + `ADMIN_PASSWORD_FORCE_RESET=true` temporarily, redeploy, log in, remove both again.
+### Environment variables
 
-## 5. Demo content and test accounts (F-03, F-17; owner approval)
+Set them in Railway → the service → **Variables**. Changing one redeploys the
+service.
 
-Read-only audit, record ids only:
-
-| What | Ids |
+| Required | Optional |
 | --- | --- |
-| Demo dealers (public, "verified" badges, invented ratings) | dealers 1, 2, 3, 4 (user accounts 2, 3, 4, 5) |
-| Their listings | cars 1–10 (stock photos) |
-| Their reels | reels 1, 2 (external stock videos) |
-| Unverified accounts on test-style domains | users 6, 7, 8, 9, 11 |
-| One verified account on a test-style domain | not listed: the owner decides whether it is a real person |
-| Pending dealer, not demo, no listings | dealer 14: owner decides whether to approve or reject |
+| `JWT_SECRET`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` | `BREVO_SENDER_NAME`, `GEMINI_API_KEY`, `ALERT_EMAIL`, `AUTO_BACKUPS`, `UPLOAD_QUOTA_MB_PER_DEALER`, `UPLOAD_MIN_FREE_MB`, `CORS_ORIGINS` |
 
-Options for the demo dealers, after a verified backup:
+- Leave `RECAPTCHA_SECRET` **unset**: the app has no captcha, so app users
+  could not sign in (section 8).
+- Never set `ALLOW_EPHEMERAL_STORAGE`, `SEED_DEMO_DATA` or
+  `AUTH_RATE_LIMIT_MAX` in production.
+- For `ADMIN_*`, see section 5.
+- A new `JWT_SECRET` signs everyone out.
 
-- **Hide, keep for internal testing (recommended before launch):** Admin dashboard → dealers → *Suspend* each of dealers 1–4. Their page, listings and reels leave the site at once; the records stay; *Approve* brings them back.
-- **Remove for good:** Admin dashboard → dealers → *Delete* each of dealers 1–4. Since this remediation this erases each dealer in one transaction (listings hidden, reels, follows and ratings removed, account closed) and cannot be undone except from a backup.
+## 3. Incidents and recovery
 
-Test accounts 6, 7, 8, 9, 11: Admin dashboard → users → *Delete* (now works for accounts with history; the account is erased and closed).
+| What you see | What to do |
+| --- | --- |
+| Site down | Railway → the service → **Deployments** and **Logs**. If the server crashed and did not restart, restart the latest deployment. If a deploy caused it, use the next row |
+| A deploy failed or broke something | Railway → **Deployments** → the last good one → **Redeploy** or **Rollback**. Data stays on the volume. First check that the older version works with any database change since then (Phase 2 makes none), **and with today's settings: versions before Phase 2, such as `1ae1d95`, do not start when `ADMIN_EMAIL` is set without `ADMIN_PASSWORD`. If the password was already removed, remove `ADMIN_EMAIL` (and `ADMIN_PASSWORD_FORCE_RESET`) too before going back.** The administrator account stays |
+| The server will not start | Read the first lines of the log. `Invalid configuration` lists each wrong setting. If it says no volume is attached or the database is empty, **stop: do not seed, reset or recreate anything**, and check the volume |
+| `/api/health` answers 503 | The database cannot be read. Follow 1.4. Do not restart repeatedly |
+| `"storage":"low"` | Free space is below twice `UPLOAD_MIN_FREE_MB` (1 GB by default); uploads pause below 512 MB. Find out what is growing. 5 GB is the largest volume on the current plan, so more space needs a plan change. **Never delete live data or uploads** |
+| `"backup":"late"` | Read the `[backup] failed:` lines in the log, and fix the cause. It retries every hour. Make a manual backup in the meantime |
+| `"email":"failing"` | Three or more code emails in a row failed. Check Brevo (API key, sender, daily limit) and the log. It clears after the next email is sent successfully, or after a restart |
+| `[ALERT] server-errors` | At least 10 requests failed within 5 minutes. Check the log just before the alert, and any recent deploy |
+| Data is wrong or missing | Stop, and note the time. Do not restore yet. Make a manual backup first, then use 1.4 |
+| A secret leaked | Replace it where it was issued, update Railway, then cancel the old one. For `JWT_SECRET`, see above |
+| Slow site | Compare the listing count, CPU use and response times with the tested limits (section 7) |
 
-## 6. Bot protection (F-11; owner decision)
+After an incident, write down what happened, when, what was affected and what
+changed. Tell the people affected if data was lost or exposed, and check
+whether the law requires a formal notice.
 
-`RECAPTCHA_SECRET` must stay **unset** while the mobile app has no captcha:
-when it is set, every login and registration without a reCAPTCHA token is
-refused, which would lock app users out. What protects the sign-up and login
-endpoints today:
+## 4. Email
 
-- 5 requests per minute per IP on every auth route (cannot be raised in production);
-- verification emails: 5 per hour per address and per IP, one per address per 60 s (fixed in this remediation; it never applied before);
-- sign-up codes only for addresses with a pending registration; no change-email codes.
+Verification codes are sent through Brevo's API. A code is stored only as a
+bcrypt hash, expires after 10 minutes and allows 5 attempts. The sending
+limits are 5 an hour per address and per network, and one a minute per
+address. If Brevo refuses an email or cannot be reached, the user sees an
+error instead of "sent". The API key is never logged. "Accepted" by Brevo does
+not mean "delivered": only a real inbox proves delivery.
 
-Remaining exposure: distributed bots (many IPs) can still create unverified
-registrations and request up to 5 codes per hour per address. To close it:
-add a bot check that the app can also pass (for example Google Play Integrity
-or Firebase App Check on Android, plus reCAPTCHA on the website with separate
-rules per client). That is a separate project needing the owner's credentials
-in the Google consoles.
+**Status on 30 November 2026:** emails are sent from a Gmail address under the
+old name "Souq Cars". The domain has no SPF, DKIM, DMARC or MX records, so
+messages may be marked as spam.
 
-## 7. Storage limits
+Follow this order **(owner)**. If the sender is changed before Brevo accepts
+the new one, verification emails will fail.
 
-- Each dealer may keep up to `UPLOAD_QUOTA_MB_PER_DEALER` (default 500 MB) of uploads; over it, uploads are refused with a clear message.
-- All uploads pause while the volume has less than `UPLOAD_MIN_FREE_MB` (default 512 MB) free, so the database never runs out of space.
-- Files uploaded but never attached to a listing, reel, part, logo or offer are removed after 48 hours (only files recorded since this remediation).
-- Deleting a listing, part or reel deletes its files once nothing else uses them.
+1. Brevo → **Senders, domains & dedicated IPs** → **Domains** → add `souq-elsyrat.com`.
+2. Add the DNS records **exactly as Brevo shows them** where the domain's DNS
+   is managed. The current name servers are `ns1.dns-parking.com` and
+   `ns2.dns-parking.com`. **Keep the existing `google-site-verification` TXT
+   record.** The domain has no SPF record today. If that changes, keep one
+   single SPF record and combine the values in it. Two SPF records make SPF
+   fail. Add DMARC as Brevo suggests; start with `p=none`.
+3. In Brevo, select **Authenticate** and wait until every record is verified.
+4. Brevo → **Senders** → add `Asuaq Cars <no-reply@souq-elsyrat.com>`.
+5. In Railway, set `BREVO_SENDER_EMAIL=no-reply@souq-elsyrat.com` and
+   `BREVO_SENDER_NAME=Asuaq Cars`. This redeploys the service.
+6. Test with a real inbox. Run a **separate local copy** with its own empty
+   database and the real Brevo settings, and register with an address you own.
+   In Gmail, **Show original** must say `PASS` for SPF, DKIM and DMARC. Enter
+   the code on the registration screen. Then check password reset, the Arabic
+   and English text, and the spam folder. Do not put the key in a file that Git
+   tracks, and do not create a production account just to test.
 
-With a 5 GB volume these defaults are sized for launch; grow the volume
-before many dealers approach their quota.
+Replies to a `no-reply` address are not read. To receive them, set up a
+separate mailbox (this needs MX records).
+
+## 5. Administrator access
+
+Every administrator must use an address the owner controls. Administrators
+cannot reset their password by email, so an email address alone never gives
+anyone access.
+
+**What to know first**
+
+- **The address must not belong to any existing account.** An existing account
+  is never made an administrator. The address first proposed is already in
+  use, so it cannot be used without changing an existing record. Adding
+  `+admin` to a Gmail address gives the same account as without it.
+- An address such as `admin@souq-elsyrat.com` works. It does not need a
+  mailbox, because administrators do not receive sign-in emails.
+- **Deploy Phase 2 before changing these settings.** Earlier versions do not
+  start when `ADMIN_EMAIL` is set without `ADMIN_PASSWORD`, and can create a
+  Gmail administrator that nobody can sign in as (with dots or `+`).
+- If you must remove the password before that deploy, remove **all three**
+  `ADMIN_*` variables together.
+
+**Steps (owner; needs approval because it adds one production account)**
+
+1. Make and verify a backup. Check that the current administrator can sign in.
+   That sign-in is the way back if something goes wrong.
+2. In Railway, **in one change**: set `ADMIN_EMAIL` to the new unused address
+   and `ADMIN_PASSWORD` to a new unique password of at least 16 characters
+   from a password manager, and **remove** `ADMIN_PASSWORD_FORCE_RESET`.
+   Deploy.
+3. The log must say `Created the administrator account from ADMIN_EMAIL`. If it
+   says the address belongs to a non-admin account, **stop** and choose another
+   address. Nothing was changed.
+4. Sign in as the new administrator at `/admin` in a private window, and check
+   that each section opens. Do not change any records. Keep the old
+   administrator signed in elsewhere until this works.
+5. On the website, under **Profile** → **Privacy and security**, change the new administrator's
+   password once, so the password in Railway no longer works. Sign in again
+   with the new one, and save it in the password manager.
+6. Remove `ADMIN_PASSWORD` from Railway (`ADMIN_EMAIL` may stay). After the
+   redeploy, check that the new administrator can still sign in. From now on,
+   read the rollback warning in section 3 before going back to an older version.
+7. **Leave the existing administrator as it is.** Retiring it would change a
+   production record, so it needs a separate decision.
+
+**Recovery:** if the administrator's password is lost, set `ADMIN_EMAIL`, a
+**new** `ADMIN_PASSWORD` and `ADMIN_PASSWORD_FORCE_RESET=true`, and deploy
+once. Sign in, change the password on the website, then remove
+`ADMIN_PASSWORD_FORCE_RESET` and `ADMIN_PASSWORD`. Each password value is
+applied only once, so a forgotten setting does not reset it at every start.
+
+Leave `ADMIN_PASSWORD_FORCE_RESET` unset except during recovery. If it was
+left set, remove it as in step 2.
+
+## 6. Monitoring and alerts
+
+`GET /api/health` shows words only, never numbers, paths or error details:
+
+`{"status":"ok","uptime":123,"checks":{"database":"ok","storage":"ok","backup":"ok","email":"ok"}}`
+
+| `status` | HTTP | Meaning |
+| --- | --- | --- |
+| `ok` | 200 | Everything is fine |
+| `degraded` | 200 | The site works, but storage, backups or email needs attention |
+| `unavailable` | 503 | The database cannot be read |
+
+Only a database failure returns 503, so a late backup or low storage can never
+cause a failed deploy or take the site down.
+
+| Problem | What notices it | How the owner is told |
+| --- | --- | --- |
+| Site, database, home page or listings not working | GitHub monitor, about every 15 minutes (3 tries) | GitHub email |
+| Late backup, low storage, failing email, certificate with under 14 days left | GitHub monitor, daily at 06:15 UTC | GitHub email |
+| Failed backup, low storage (checked hourly), repeated server errors | The server | Log, plus an email if `ALERT_EMAIL` is set. At most one email per kind every 6 hours |
+| Failing code emails | The server | Log and health. It cannot be reported by email |
+| Failed deploy or crash | Railway, once the owner sets up notifications | As the owner chooses |
+| Failed off-site copy | The scheduled task, once installed | Message box on that computer |
+
+Crashes followed by a quick restart may be missed by the GitHub monitor.
+
+**GitHub monitor** (`.github/workflows/site-monitor.yml`): it starts working
+once it is on `main`, and needs no account, password or secret. GitHub usually
+emails the person who last changed the schedule.
+
+Set up and test **(owner)**:
+
+1. GitHub → **Settings** → **Notifications** → **Actions**: turn on email for
+   failed workflows.
+2. Test the alert: repository → **Actions** → **Site monitor** → **Run
+   workflow** → mode `up`, site `https://souq-elsyrat.com.invalid`. The run
+   must fail, and an email must arrive. A run you start yourself notifies you;
+   scheduled runs notify whoever last changed the schedule, so make sure that
+   is also you. Then run `full` on the real address; it must pass.
+3. GitHub may start scheduled runs late, and stops them after 60 days without
+   activity in a public repository. **Also use a dedicated uptime service**
+   (for example UptimeRobot or Better Stack): check `/api/health` every 1 to 5
+   minutes and alert unless the answer contains `"status":"ok"`. Test its
+   alert too.
+4. Railway → **Workspace settings** → **Notifications**: add rules for failed
+   deploys and crashes. There are none today. Test one if Railway allows it.
+5. Set `ALERT_EMAIL` in Railway to **one** address you read. Do this after
+   section 4 so the alerts come from the new sender. The server still starts if
+   the address is mistyped: the log says `[config] WARNING: ALERT_EMAIL`, and
+   alerts are only logged.
+6. Send a real test alert from the running service. It uses the server's own
+   settings, and does not open the database or print any setting:
+   `railway ssh --project <id> --environment <id> --service <id> "cd /app && npx tsx services/testAlert.ts"`
+   `SENT` means that Brevo accepted the email. **Alerts work only once it
+   arrives**, so check the inbox and the spam folder. `NOT SENT` gives the reason.
+
+## 7. Capacity
+
+See the capacity section of the
+[Phase 2 report](PHASE-2-PRODUCTION-INFRASTRUCTURE-REPORT.md) for measured
+limits. They come from a developer laptop, not Railway, and are not
+guarantees.
+
+- The server uses one CPU core, and slow requests delay all others.
+- The main limit is the **number of listings**: `/api/cars` returns all of
+  them at once. Load listings in pages (a website and app change) before the
+  catalogue grows to about 500.
+- Do not add replicas, or move to another database, as a quick fix.
+- Watch CPU, memory, response times, errors, listing count and free space in
+  Railway → **Metrics** and **Logs**.
+- **Never run load tests against production.**
+
+## 8. Security notes
+
+- **Bot protection:** auth routes allow 5 requests a minute per address, and
+  code emails are limited (section 4). Anyone with many addresses can still
+  register unverified accounts. A real fix needs a check that the app supports
+  too (for example Play Integrity together with reCAPTCHA), so it is a
+  separate project.
+- **Uploads:** only image and video types confirmed from the file's contents
+  are accepted: photos up to 5 MB, videos up to 100 MB, up to 500 MB per
+  dealer by default. Uploaded but unused files are removed after 48 hours
+  (only files recorded since that feature was added).
+- **This repository is public.** Consider making it private (GitHub →
+  **Settings** → **General** → **Danger Zone**). Check first that Railway still
+  has access, and that the GitHub plan covers the monitor's run time, because
+  private repositories have a monthly limit.
+- Run `npm audit --omit=dev` before each release.
+
+## 9. Staging (not set up; owner decision)
+
+Use a separate Railway environment with **its own volume** and secrets, demo
+data only, and no production data. Deploy from its own branch. Build test apps
+with `--dart-define=API_BASE_URL=https://<staging address>`. It also lets you
+practise section 1.4 safely.

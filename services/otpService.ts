@@ -13,9 +13,12 @@ const MAX_SENDS_PER_HOUR = 5;
 const HOUR_MS = 60 * 60 * 1000;
 
 let db: any;
+let onEmailResult: (delivered: boolean) => void = () => {};
 
-export function initOtpService(database: any) {
+/** `emailResult` is told whether each code email was accepted for delivery. */
+export function initOtpService(database: any, emailResult: (delivered: boolean) => void = () => {}) {
   db = database;
+  onEmailResult = emailResult;
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS otp_codes (
@@ -138,7 +141,9 @@ export async function sendOtp(email: string, purpose: OtpPurpose, ip: string, na
 
   try {
     await sendOtpEmail(email, otp, name);
+    onEmailResult(true);
   } catch (e) {
+    onEmailResult(false);
     console.error("Failed to send OTP email:", e);
     return { success: false, error: "Failed to send verification email. Please try again." };
   }

@@ -18,6 +18,9 @@ import xss from "xss-clean";
 import { GoogleGenAI, Type } from "@google/genai";
 import { searchCars, searchCarsByFilters, SearchParsed, BRAND_COUNTRY_MAP } from "./searchEngine";
 import { initOtpService, sendOtp, verifyOtp, clearExpiredOtps } from "./services/otpService";
+import { automaticBackupRoot, createBackupSchedule } from "./services/backup";
+import { createMonitoring } from "./services/monitoring";
+import { sendAlertEmail } from "./services/emailService";
 import { isValidEgyptE164 } from "./phoneUtils";
 import { createDealerCategoryRouter } from "./routes/dealerCategory";
 import { createImporterRouter } from "./routes/importer";
@@ -35,6 +38,7 @@ import {
   discardCreated,
   ensureMediaSchema,
   fileOwner,
+  freeBytes,
   looksLikeVideo,
   MAX_IMAGE_BYTES,
   MAX_VIDEO_BYTES,
@@ -82,6 +86,7 @@ console.log(
   `[config] mode=${config.nodeEnv} port=${config.port} database=${config.databasePath} uploads=${config.uploadsDir} ` +
   `seedDemoData=${config.seedDemoDataConfigured ? config.seedDemoData : "unset"} corsOrigins=${config.corsOrigins.length}`
 );
+for (const warning of config.warnings) console.error(`[config] WARNING: ${warning}`);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -555,12 +560,39 @@ try { db.exec("ALTER TABLE conversations ADD COLUMN part_id INTEGER"); } catch (
 try { db.exec("ALTER TABLE conversations ADD COLUMN item_type TEXT DEFAULT 'car'"); } catch (e) {}
 
 // OTP verification tables (registration, forgot-password, change-email)
-initOtpService(db);
+initOtpService(db, (delivered) => monitoring.recordEmailResult(delivered));
 setInterval(clearExpiredOtps, 15 * 60 * 1000);
 
 // Uploaded-file bookkeeping (per-dealer storage quota, cleanup of abandoned uploads).
 ensureMediaSchema(db);
 const mediaLimits = mediaLimitsFromEnv();
+
+// Daily backups (services/backup.ts), and what /api/health and alerts watch.
+const backups = createBackupSchedule(
+  db,
+  { databasePath: config.databasePath, uploadsDir: config.uploadsDir, backupRoot: automaticBackupRoot(config.databasePath) },
+  (reason) => void monitoring.alert("backup", reason)
+);
+const alertEmail = config.alertEmail;
+const monitoring = createMonitoring({
+  checkDatabase: () => db.prepare("SELECT 1").get(),
+  freeBytes: () => freeBytes(path.dirname(config.databasePath)),
+  // Uploads pause at the minimum; this warns well before that.
+  lowStorageBytes: mediaLimits.minFreeBytes * 2,
+  lastBackupAt: config.autoBackups ? backups.lastBackupAt : undefined,
+  sendAlertEmail: alertEmail ? (subject, text) => sendAlertEmail(alertEmail, subject, text) : undefined,
+});
+const runHourlyChecks = async () => {
+  try {
+    monitoring.checkStorage();
+  } catch (e) {
+    console.error("[monitoring] storage check failed:", e);
+  }
+  if (config.autoBackups) await backups.runIfDue();
+};
+// The first run waits a little so it never slows down a start.
+setTimeout(runHourlyChecks, config.backupDelayMs).unref();
+setInterval(runHourlyChecks, 60 * 60 * 1000).unref();
 // Photos and videos uploaded for a form that was never saved are removed after
 // 48 hours (only files recorded since this bookkeeping exists).
 const pruneAbandonedUploads = () => {
@@ -839,14 +871,17 @@ async function startServer() {
     origin: config.isProduction ? (config.corsOrigins.length > 0 ? config.corsOrigins : false) : true,
   }));
 
-  // Liveness + database check for the hosting platform.
+  // Health for the hosting platform and monitors (services/monitoring.ts):
+  // 503 only when the database cannot be used.
   app.get("/api/health", (req, res) => {
-    try {
-      db.prepare("SELECT 1").get();
-      res.json({ status: "ok", uptime: Math.round(process.uptime()) });
-    } catch (e) {
-      res.status(503).json({ status: "unavailable" });
-    }
+    const { httpStatus, body } = monitoring.health();
+    res.status(httpStatus).set("Cache-Control", "no-store").json(body);
+  });
+  app.use((req, res, next) => {
+    res.on("finish", () => {
+      if (res.statusCode >= 500) monitoring.recordServerError();
+    });
+    next();
   });
   // Security headers. The Content-Security-Policy lists exactly what the
   // website loads: its own bundle, reCAPTCHA, Google Fonts, and images or
@@ -1076,6 +1111,9 @@ async function startServer() {
   app.use("/api", createModerationRouter({ db, authenticate, isAdmin, uploadsDir: config.uploadsDir, logActivity }));
 
   // Shared helper: fetch all active-dealer cars with images parsed (used by /api/cars and /api/search)
+  // Favourites are counted once for all listings. Counted per listing, each
+  // count read the whole favourites table (its key starts with the user), so
+  // every page and search slowed down as people saved more cars.
   const getActiveCars = (): any[] => {
     const cars = db.prepare(`
       SELECT
@@ -1086,10 +1124,11 @@ async function startServer() {
         dealers.user_id as dealer_user_id,
         dealers.rating as dealer_rating,
         COALESCE(users.plan, 'free') as user_plan,
-        (SELECT COUNT(*) FROM favorites WHERE car_id = cars.id) as favorites_count
+        COALESCE(saved.total, 0) as favorites_count
       FROM cars
       JOIN dealers ON cars.dealer_id = dealers.id
       LEFT JOIN users ON dealers.user_id = users.id
+      LEFT JOIN (SELECT car_id, COUNT(*) AS total FROM favorites GROUP BY car_id) AS saved ON saved.car_id = cars.id
       WHERE dealers.status = 'active' AND cars.status != 'hidden'
       ORDER BY
         (CASE WHEN ? THEN cars.is_promoted ELSE 0 END) DESC,
@@ -1590,20 +1629,28 @@ async function startServer() {
       // Ranking logic:
       // Score = (branches_count * 3) + (number_of_cars * 1) + (average_rating * 5) + (price_transparency_bonus)
       // Price transparency bonus: +10 if all cars have price > 0
+      // Listings and followers are counted once for all dealers (see getActiveCars).
       const dealers = db.prepare(`
-        SELECT 
+        WITH listed AS (
+          SELECT dealer_id, COUNT(*) AS total, SUM(price IS NULL OR price = 0) AS unpriced FROM cars GROUP BY dealer_id
+        ), followed AS (
+          SELECT dealer_id, COUNT(*) AS total FROM dealer_follows GROUP BY dealer_id
+        )
+        SELECT
           d.*,
-          (SELECT COUNT(*) FROM cars WHERE dealer_id = d.id) as car_count,
-          (SELECT COUNT(*) FROM dealer_follows WHERE dealer_id = d.id) as followers_count,
+          COALESCE(listed.total, 0) as car_count,
+          COALESCE(followed.total, 0) as followers_count,
           (SELECT AVG(rating_value) FROM dealer_ratings WHERE dealer_id = d.id) as avg_rating,
           (SELECT COUNT(*) FROM dealer_ratings WHERE dealer_id = d.id) as reviews_count,
           (
-            (d.branches_count * 3) + 
-            (SELECT COUNT(*) FROM cars WHERE dealer_id = d.id) + 
+            (d.branches_count * 3) +
+            COALESCE(listed.total, 0) +
             (COALESCE((SELECT AVG(rating_value) FROM dealer_ratings WHERE dealer_id = d.id), 0) * 5) +
-            (CASE WHEN (SELECT COUNT(*) FROM cars WHERE dealer_id = d.id AND (price IS NULL OR price = 0)) = 0 AND (SELECT COUNT(*) FROM cars WHERE dealer_id = d.id) > 0 THEN 10 ELSE 0 END)
+            (CASE WHEN COALESCE(listed.unpriced, 0) = 0 AND COALESCE(listed.total, 0) > 0 THEN 10 ELSE 0 END)
           ) as score
         FROM dealers d
+        LEFT JOIN listed ON listed.dealer_id = d.id
+        LEFT JOIN followed ON followed.dealer_id = d.id
         WHERE d.status = 'active'
         ORDER BY score DESC
         LIMIT 6
@@ -1616,11 +1663,16 @@ async function startServer() {
       })));
     }
 
-    let query = "SELECT *, (SELECT COUNT(*) FROM cars WHERE dealer_id = dealers.id) as car_count, (SELECT COUNT(*) FROM dealer_follows WHERE dealer_id = dealers.id) as followers_count FROM dealers WHERE status = 'active'";
+    let query = `
+      SELECT dealers.*, COALESCE(listed.total, 0) as car_count, COALESCE(followed.total, 0) as followers_count
+      FROM dealers
+      LEFT JOIN (SELECT dealer_id, COUNT(*) AS total FROM cars GROUP BY dealer_id) AS listed ON listed.dealer_id = dealers.id
+      LEFT JOIN (SELECT dealer_id, COUNT(*) AS total FROM dealer_follows GROUP BY dealer_id) AS followed ON followed.dealer_id = dealers.id
+      WHERE dealers.status = 'active'`;
     const params: any[] = [];
 
     if (type === "luxury") {
-      query += " AND is_luxury = 1";
+      query += " AND dealers.is_luxury = 1";
     }
 
     const dealers = db.prepare(query).all(...params);
@@ -2990,6 +3042,11 @@ async function startServer() {
     res.status(status).json({ error: message });
   });
 
+  // Idle connections stay open longer than the proxy in front keeps them. With
+  // Node's 5 seconds, the proxy could reuse a connection just as it closed here,
+  // and a visitor's request failed at random.
+  server.keepAliveTimeout = 75_000;
+  server.headersTimeout = 80_000;
   server.listen(PORT, "0.0.0.0", () => {
     console.log(`Server is running and listening on http://0.0.0.0:${PORT}`);
   });

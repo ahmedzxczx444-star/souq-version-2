@@ -1,0 +1,45 @@
+# Checks the live site from outside, so it also notices when the server cannot
+# report anything itself. When a check fails, GitHub emails the person who last
+# changed the schedule below (Settings > Notifications > Actions).
+#
+# It only reads public pages. GitHub may start scheduled runs late, and turns
+# schedules off after 60 days without activity in a public repository, so it
+# adds to a dedicated uptime service rather than replacing one
+# (docs/OPERATIONS-RUNBOOK.md).
+name: Site monitor
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *" # is the site up?
+    - cron: "15 6 * * *" # daily: backups, storage, email and certificate too
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to check
+        type: choice
+        options: [full, up]
+        default: full
+      site:
+        description: Site to check (use a wrong address to test the alert)
+        default: https://souq-elsyrat.com
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-monitor-${{ github.event.schedule || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the site
+        env:
+          MODE: ${{ inputs.mode || (github.event.schedule == '15 6 * * *' && 'full') || 'up' }}
+          SITE: ${{ inputs.site || 'https://souq-elsyrat.com' }}
+        run: node ops/monitoring/check-site.mjs "$MODE" "$SITE"

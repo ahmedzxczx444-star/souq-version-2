@@ -4,6 +4,7 @@
 // settings are present and sane — there are no built-in fallback secrets.
 import crypto from "crypto";
 import path from "path";
+import validator from "validator";
 
 export class ConfigError extends Error {
   constructor(public readonly problems: string[]) {
@@ -27,6 +28,14 @@ export interface AppConfig {
   /** Express "trust proxy" setting (needed behind Railway/Render/Fly so rate limits see real IPs). */
   trustProxy: number | boolean;
   authRateLimitMax: number;
+  /** Daily automatic backups next to the database. On in production unless AUTO_BACKUPS=false. */
+  autoBackups: boolean;
+  /** How long after a start the first backup and storage check run. */
+  backupDelayMs: number;
+  /** Where operational alerts are emailed. No address, no emails (the log still has them). */
+  alertEmail?: string;
+  /** Optional settings that were ignored because they are not valid. The server logs them and starts. */
+  warnings: string[];
   seedDemoData: boolean;
   /** Whether SEED_DEMO_DATA was given a value at all (true or false). */
   seedDemoDataConfigured: boolean;
@@ -158,17 +167,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   const seedDemoData = isTrue(env.SEED_DEMO_DATA);
 
   // --- First admin ----------------------------------------------------------
-  const adminEmail = (env.ADMIN_EMAIL || "").trim().toLowerCase() || undefined;
+  // Written the way sign-in writes every address (Gmail loses its dots and
+  // "+" part). Otherwise an administrator could be created whom nobody can
+  // sign in as.
+  const rawAdminEmail = (env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const adminEmail = (validator.isEmail(rawAdminEmail) && validator.normalizeEmail(rawAdminEmail)) || rawAdminEmail || undefined;
   const adminPassword = env.ADMIN_PASSWORD || undefined;
   if (adminEmail || adminPassword) {
-    if (!adminEmail || !adminPassword) problems.push("ADMIN_EMAIL and ADMIN_PASSWORD must be set together.");
+    // ADMIN_EMAIL alone is fine: the password is meant to be removed once the
+    // account exists, and doing so must never stop the server from starting.
+    if (!adminEmail) problems.push("ADMIN_PASSWORD needs ADMIN_EMAIL.");
     else {
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(adminEmail)) problems.push("ADMIN_EMAIL is not a valid email address.");
-      if (adminPassword.length < MIN_ADMIN_PASSWORD_LENGTH) {
+      if (adminPassword && adminPassword.length < MIN_ADMIN_PASSWORD_LENGTH) {
         problems.push(`ADMIN_PASSWORD must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters.`);
       }
     }
   }
+
+  // --- Backups and alerts ----------------------------------------------------
+  const rawBackups = (env.AUTO_BACKUPS || "").trim();
+  const autoBackups = rawBackups ? isTrue(rawBackups) : isProduction;
+  // Alerts are optional: a mistyped address must never stop the site from starting.
+  const warnings: string[] = [];
+  const rawAlertEmail = (env.ALERT_EMAIL || "").trim();
+  const alertEmail = validator.isEmail(rawAlertEmail) ? rawAlertEmail : undefined;
+  if (rawAlertEmail && !alertEmail) warnings.push("ALERT_EMAIL is not one valid email address, so no alert emails will be sent.");
 
   if (problems.length > 0) throw new ConfigError(problems);
 
@@ -183,6 +207,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     corsOrigins,
     trustProxy,
     authRateLimitMax,
+    autoBackups,
+    backupDelayMs: isTest ? 500 : 60_000,
+    alertEmail,
+    warnings,
     seedDemoData,
     seedDemoDataConfigured: (env.SEED_DEMO_DATA || "").trim() !== "",
     adminEmail,

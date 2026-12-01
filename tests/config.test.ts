@@ -66,8 +66,44 @@ test("CORS origins are parsed and must be https origins in production", () => {
   assert.match(problemsOf(prodEnv({ CORS_ORIGINS: "souq.example.com/path" })).join("\n"), /not an origin/);
 });
 
-test("admin bootstrap needs both values and a long password", () => {
-  assert.match(problemsOf(prodEnv({ ADMIN_EMAIL: "a@example.com" })).join("\n"), /set together/);
+test("removing ADMIN_PASSWORD once the account exists never stops the server; a password alone is refused", () => {
+  const config = loadConfig(prodEnv({ ADMIN_EMAIL: "a@example.com" }), "/app");
+  assert.equal(config.adminEmail, "a@example.com");
+  assert.equal(config.adminPassword, undefined);
+  assert.match(problemsOf(prodEnv({ ADMIN_PASSWORD: "a-long-enough-pass" })).join("\n"), /needs ADMIN_EMAIL/);
+  assert.match(problemsOf(prodEnv({ ADMIN_EMAIL: "not-an-email" })).join("\n"), /not a valid email/);
+});
+
+test("the administrator's address is stored the way sign-in writes it, so they can sign in", () => {
+  const adminEmail = (value: string) => loadConfig(prodEnv({ ADMIN_EMAIL: value }), "/app").adminEmail;
+  assert.equal(adminEmail("First.Last@Gmail.com"), "firstlast@gmail.com");
+  assert.equal(adminEmail("owner+admin@gmail.com"), "owner@gmail.com");
+  assert.equal(adminEmail("First.Last@Example.com"), "first.last@example.com");
+});
+
+test("backups are on in production and can be switched", () => {
+  assert.equal(loadConfig(prodEnv(), "/app").autoBackups, true);
+  assert.equal(loadConfig(prodEnv({ AUTO_BACKUPS: "false" }), "/app").autoBackups, false);
+  assert.equal(loadConfig({ NODE_ENV: "test" } as NodeJS.ProcessEnv, "/app").autoBackups, false);
+});
+
+test("alerts can go to any real address, and a mistyped one never stops the server", () => {
+  assert.equal(loadConfig(prodEnv(), "/app").alertEmail, undefined);
+  assert.deepEqual(loadConfig(prodEnv(), "/app").warnings, []);
+  for (const address of ["owner@example.com", "alerts@souq-elsyrat.com", "boss.sales+site@mail.example.com.eg"]) {
+    const config = loadConfig(prodEnv({ ALERT_EMAIL: ` ${address} ` }), "/app");
+    assert.equal(config.alertEmail, address);
+    assert.deepEqual(config.warnings, []);
+  }
+  for (const mistyped of ["owner", "owner@examplecom", "own er@example.com", "one@example.com, two@example.com"]) {
+    const config = loadConfig(prodEnv({ ALERT_EMAIL: mistyped }), "/app");
+    assert.equal(config.alertEmail, undefined, mistyped);
+    assert.equal(config.warnings.length, 1, mistyped);
+    assert.ok(config.warnings[0].startsWith("ALERT_EMAIL ") && !config.warnings[0].includes(mistyped), "names the setting, not its value");
+  }
+});
+
+test("admin bootstrap needs a long password", () => {
   assert.match(problemsOf(prodEnv({ ADMIN_EMAIL: "a@example.com", ADMIN_PASSWORD: "short" })).join("\n"), /at least 12/);
   const config = loadConfig(prodEnv({ ADMIN_EMAIL: "Admin@Example.com", ADMIN_PASSWORD: "a-long-enough-pass" }), "/app");
   assert.equal(config.adminEmail, "admin@example.com");
