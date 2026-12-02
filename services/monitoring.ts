@@ -2,7 +2,7 @@
 //
 // Health answers with words, never with numbers, paths or error details:
 //   { "status": "ok" | "degraded" | "unavailable", "uptime": 123,
-//     "checks": { "database": "ok", "storage": "ok", "backup": "ok", "email": "ok" } }
+//     "checks": { "database": "ok", "storage": "ok", "backup": "ok", "offsite": "ok", "email": "ok" } }
 // Only an unusable database answers 503. Railway and Docker use this endpoint
 // to decide whether the server may run, and a late backup or a full disk must
 // never take the site down. Monitors watch for "status":"ok" instead.
@@ -25,7 +25,7 @@ const SERVER_ERROR_WINDOW_MS = 5 * MINUTE_MS;
 /** The same kind of alert is emailed at most this often. */
 export const ALERT_REPEAT_MS = 6 * HOUR_MS;
 
-export type AlertKind = "backup" | "storage" | "server-errors" | "email";
+export type AlertKind = "database" | "backup" | "offsite" | "storage" | "server-errors" | "email";
 
 export interface HealthReport {
   httpStatus: 200 | 503;
@@ -40,6 +40,8 @@ export interface MonitoringOptions {
   lowStorageBytes: number;
   /** Newest backup, or null if there is none. Left out where automatic backups are off. */
   lastBackupAt?: () => Date | null;
+  /** State of the encrypted backups in R2. Left out where they are not set up. */
+  offsiteState?: (now: number) => "ok" | "pending" | "late" | "misconfigured";
   /** Sends an alert email. Left out when no alert address is configured. */
   sendAlertEmail?: (subject: string, text: string) => Promise<void>;
   startedAt?: number;
@@ -56,7 +58,9 @@ export interface Monitoring {
 }
 
 const ALERT_SUBJECTS: Record<AlertKind, string> = {
+  database: "The database cannot be read",
   backup: "Automatic backup failed",
+  offsite: "Off-site backup (R2) failed",
   storage: "Server storage is low",
   "server-errors": "Repeated server errors",
   email: "Verification emails are failing",
@@ -104,7 +108,8 @@ export function createMonitoring(options: MonitoringOptions): Monitoring {
       const uptime = Math.round((now - startedAt) / 1000);
       try {
         options.checkDatabase();
-      } catch {
+      } catch (e) {
+        void alert("database", e instanceof Error ? e.message : String(e), now);
         return { httpStatus: 503, body: { status: "unavailable", uptime, checks: { database: "failed" } } };
       }
       let storage = "ok";
@@ -116,9 +121,10 @@ export function createMonitoring(options: MonitoringOptions): Monitoring {
         // Unreadable storage: the database still answers, so the site stays up.
         storage = "unknown";
       }
+      const offsite = options.offsiteState ? options.offsiteState(now) : "off";
       const email = emailFailures >= EMAIL_FAILURES_FOR_ALERT ? "failing" : "ok";
-      const healthy = storage === "ok" && email === "ok" && ["ok", "pending", "off"].includes(backup);
-      return { httpStatus: 200, body: { status: healthy ? "ok" : "degraded", uptime, checks: { database: "ok", storage, backup, email } } };
+      const healthy = storage === "ok" && email === "ok" && [backup, offsite].every((s) => ["ok", "pending", "off"].includes(s));
+      return { httpStatus: 200, body: { status: healthy ? "ok" : "degraded", uptime, checks: { database: "ok", storage, backup, offsite, email } } };
     },
 
     recordEmailResult(delivered, now = Date.now()) {

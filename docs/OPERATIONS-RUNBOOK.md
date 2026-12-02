@@ -30,6 +30,7 @@ the limit is 0 backups). Backups therefore come from the application.
 | --- | --- | --- | --- |
 | Automatic (`services/backup.ts`, part of the server) | Consistent SQLite copy, checked with `integrity_check`, plus every uploaded file and a manifest (checksum, row counts) in `/data/backups/auto/<UTC time>/` | About every 24 hours. The first runs one minute after a start if none is recent; failures are retried every hour | The newest 7, plus the newest of each of the previous 4 weeks (Monday to Sunday, UTC) |
 | Off-site copy (`ops/offsite/`) | The newest automatic backup, downloaded and verified on another computer | Daily, once the owner installs the task (1.2) | 35 days, and always at least the newest 7 |
+| **Encrypted, in Cloudflare R2** (`services/r2Backup.ts`, part of the server) | The same backup as one AES-256-GCM file. After every upload it is downloaded, decrypted and checked | Every day between 03:00 and 04:00 in Egypt, once it is set up (1.5). A missed run is made up for, and a failure is retried every hour | The latest 7 daily and the latest 4 weekly (from Sunday's run), as separate files |
 | Manual (kept on the owner's computer) | A one-off copy in `/data/backups`, then downloaded and verified | Before risky work | Until the owner removes it |
 
 - Automatic backups start with the first deploy that contains them
@@ -133,6 +134,49 @@ If the volume itself is lost, first ask Railway support whether it can be
 recovered. If not, create a volume mounted at `/data` and restore an off-site
 copy to it before starting the server.
 
+### 1.5 Encrypted backups in Cloudflare R2 (owner)
+
+These survive the loss of Railway, the volume and the owner's computer.
+**They are not running until steps 1 to 6 are done.**
+
+1. Cloudflare → **R2** → create a **private** bucket, such as `asuaq-backups`.
+   Do not turn on public access, and do not add lifecycle rules: the server
+   removes old backups itself, and only after a new one has been checked.
+2. Create two API tokens, **for this bucket only**: one with **Object Read &
+   Write** for the server, and one with **Object Read only** for restores. Keep
+   the second one out of Railway.
+3. Make the encryption key: `npx tsx ops/r2/r2-backups.ts new-key`. Save it in
+   a password manager **and** in a second safe place, but not in R2. **Without
+   it, nobody can open the backups. If it changes, older backups still need
+   the old key.**
+4. In Railway, add in one change: `R2_ACCOUNT_ID`, `R2_BUCKET`,
+   `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `BACKUP_ENCRYPTION_KEY`.
+   This restarts the service. A mistake cannot stop it from starting: the log
+   names the wrong setting, and health shows `"offsite":"misconfigured"`.
+5. **Check:** within a few minutes the log has an `[r2] daily backup …
+   verified` line and an `[r2] weekly backup … verified` line, and
+   `/api/health` shows `"offsite":"ok"`.
+6. **Prove a restore, with the read-only token.** On a trusted computer with
+   this repository, set the five variables for that window only. Then run
+   `npx tsx ops/r2/r2-backups.ts list`,
+   `npx tsx ops/r2/r2-backups.ts restore latest <new folder>` and
+   `node ops/offsite/restore-test.mjs <new folder>`. It must end with
+   `RESTORE TEST: PASSED`. Repeat this every 3 months. Delete the folder
+   afterwards: it holds personal data and is not encrypted.
+
+**How it stays safe**
+
+- A backup counts only after it has been downloaded again, decrypted, and its
+  checksum, database, row counts and uploaded files all match. Only then does
+  it get its `.verified.json` file.
+- Old backups are removed only after a new one **of the same kind** is
+  verified. If a run fails, nothing old is removed. Daily cleanup only works in
+  `daily/`, and weekly cleanup only in `weekly/`.
+- If it fails, the server logs it, shows it in health, and emails
+  `ALERT_EMAIL` (at most every 6 hours). It shows `"late"` after 27 hours.
+- One upload can be at most 5 GB, the size of today's volume. During the check,
+  the volume needs free space for one more copy of the database and uploads.
+
 ## 2. Railway configuration
 
 | Setting | Required value |
@@ -182,7 +226,7 @@ service.
 
 | Required | Optional |
 | --- | --- |
-| `JWT_SECRET`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` | `BREVO_SENDER_NAME`, `GEMINI_API_KEY`, `ALERT_EMAIL`, `AUTO_BACKUPS`, `UPLOAD_QUOTA_MB_PER_DEALER`, `UPLOAD_MIN_FREE_MB`, `CORS_ORIGINS` |
+| `JWT_SECRET`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` | `BREVO_SENDER_NAME`, `GEMINI_API_KEY`, `ALERT_EMAIL`, `AUTO_BACKUPS`, the five R2 settings (1.5), `AI_RATE_LIMIT_PER_MINUTE`, `AI_RATE_LIMIT_PER_HOUR`, `CLIENT_IP_HEADER`, `UPLOAD_QUOTA_MB_PER_DEALER`, `UPLOAD_MIN_FREE_MB`, `CORS_ORIGINS` |
 
 - Leave `RECAPTCHA_SECRET` **unset**: the app has no captcha, so app users
   could not sign in (section 8).
@@ -201,6 +245,7 @@ service.
 | `/api/health` answers 503 | The database cannot be read. Follow 1.4. Do not restart repeatedly |
 | `"storage":"low"` | Free space is below twice `UPLOAD_MIN_FREE_MB` (1 GB by default); uploads pause below 512 MB. Find out what is growing. 5 GB is the largest volume on the current plan, so more space needs a plan change. **Never delete live data or uploads** |
 | `"backup":"late"` | Read the `[backup] failed:` lines in the log, and fix the cause. It retries every hour. Make a manual backup in the meantime |
+| `"offsite":"late"` or `"misconfigured"` | Read the `[r2] failed:` or `[config] WARNING:` line in the log, and fix the cause. It is tried again every hour, and existing backups are kept |
 | `"email":"failing"` | Three or more code emails in a row failed. Check Brevo (API key, sender, daily limit) and the log. It clears after the next email is sent successfully, or after a restart |
 | `[ALERT] server-errors` | At least 10 requests failed within 5 minutes. Check the log just before the alert, and any recent deploy |
 | Data is wrong or missing | Stop, and note the time. Do not restore yet. Make a manual backup first, then use 1.4 |
@@ -268,28 +313,28 @@ anyone access.
 - If you must remove the password before that deploy, remove **all three**
   `ADMIN_*` variables together.
 
-**Steps (owner; needs approval because it adds one production account)**
+**Change the current administrator's address (recommended; needs approval
+because it changes one production record).** The account keeps its id,
+password, permissions and history. **Keep this order.** If the old settings
+stay in Railway, the next restart creates a **second** administrator.
 
 1. Make and verify a backup. Check that the current administrator can sign in.
-   That sign-in is the way back if something goes wrong.
-2. In Railway, **in one change**: set `ADMIN_EMAIL` to the new unused address
-   and `ADMIN_PASSWORD` to a new unique password of at least 16 characters
-   from a password manager, and **remove** `ADMIN_PASSWORD_FORCE_RESET`.
-   Deploy.
-3. The log must say `Created the administrator account from ADMIN_EMAIL`. If it
-   says the address belongs to a non-admin account, **stop** and choose another
-   address. Nothing was changed.
-4. Sign in as the new administrator at `/admin` in a private window, and check
-   that each section opens. Do not change any records. Keep the old
-   administrator signed in elsewhere until this works.
-5. On the website, under **Profile** → **Privacy and security**, change the new administrator's
-   password once, so the password in Railway no longer works. Sign in again
-   with the new one, and save it in the password manager.
-6. Remove `ADMIN_PASSWORD` from Railway (`ADMIN_EMAIL` may stay). After the
-   redeploy, check that the new administrator can still sign in. From now on,
-   read the rollback warning in section 3 before going back to an older version.
-7. **Leave the existing administrator as it is.** Retiring it would change a
-   production record, so it needs a separate decision.
+2. In Railway, **in one change**, remove `ADMIN_PASSWORD`,
+   `ADMIN_PASSWORD_FORCE_RESET` **and** `ADMIN_EMAIL`. After the restart, check
+   that the administrator can still sign in.
+3. Check only. This changes nothing, and shows no address. It must say
+   `CHECKED: it is safe`:
+   `railway ssh --project <id> --environment <id> --service <id> "cd /app && NEW_ADMIN_EMAIL=<address> npx tsx services/changeAdminEmail.ts"`
+4. Run the same command with `--apply` at the end. It must say `CHANGED`. If
+   it says `NOT CHANGED`, **stop**: the reason is shown, and nothing was
+   changed.
+5. Sign in at `/admin` with the new address and the **same** password. Check
+   each section, without changing any records. The old address must no longer
+   work.
+6. Leave all three `ADMIN_*` settings empty, except for recovery (below).
+
+To go back, run step 4 with the old address. Do not add the old settings again.
+**Before going back to a version older than Phase 2, read section 3.**
 
 **Recovery:** if the administrator's password is lost, set `ADMIN_EMAIL`, a
 **new** `ADMIN_PASSWORD` and `ADMIN_PASSWORD_FORCE_RESET=true`, and deploy
@@ -317,7 +362,7 @@ cause a failed deploy or take the site down.
 
 | Problem | What notices it | How the owner is told |
 | --- | --- | --- |
-| Site, database, home page or listings not working | GitHub monitor, about every 15 minutes (3 tries) | GitHub email |
+| Site, database, home page or listings not working | GitHub monitor, every 30 minutes (3 tries). **By 1 December it had not run once**, 5 hours after it was added. Use an uptime service as well | GitHub email |
 | Late backup, low storage, failing email, certificate with under 14 days left | GitHub monitor, daily at 06:15 UTC | GitHub email |
 | Failed backup, low storage (checked hourly), repeated server errors | The server | Log, plus an email if `ALERT_EMAIL` is set. At most one email per kind every 6 hours |
 | Failing code emails | The server | Log and health. It cannot be reported by email |
@@ -374,6 +419,23 @@ guarantees.
 
 ## 8. Security notes
 
+- **Visitor addresses:** every sign-in, code and AI limit is counted per visitor
+  address. On Railway it comes from `X-Real-IP`
+  (`services/clientAddress.ts`), because Express sees one of Railway's own
+  machines instead. **Check after the first deploy that has this,** with empty
+  sign-in requests (`POST /api/auth/login` with the body `{}`; nothing is
+  looked up):
+  1. Send 4 requests, each on a **new** connection. `RateLimit-Remaining` must
+     go down by one each time: 4, 3, 2, 1.
+  2. Send one with a made-up `X-Real-IP`. It must continue to 0. **If it goes
+     back to 4, people can fake their address:** set `CLIENT_IP_HEADER=none`
+     in Railway, and report it. Visitors then share limits again.
+- **Shared mobile networks:** one address can stand for many people. The limits
+  are 5 sign-in requests a minute and 5 codes an hour per address. If real
+  people see "Too many requests", consider limits per account as well.
+- **AI search** allows 10 requests a minute and 60 an hour per visitor, and 2 at
+  once. Messages can be up to 500 characters, and their text is not logged.
+  **Also set a spending limit for the Gemini key in Google Cloud.**
 - **Bot protection:** auth routes allow 5 requests a minute per address, and
   code emails are limited (section 4). Anyone with many addresses can still
   register unverified accounts. A real fix needs a check that the app supports

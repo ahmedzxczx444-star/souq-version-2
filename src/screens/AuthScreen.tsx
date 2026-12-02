@@ -19,6 +19,29 @@ declare global {
   }
 }
 
+// reCAPTCHA appears only when a real site key is built in
+// (VITE_RECAPTCHA_SITE_KEY, a Docker build argument). Without one there is no
+// widget and nothing to tick: a test key would show Google's "for testing
+// purposes only" banner and protect nothing. The server checks the token only
+// when RECAPTCHA_SECRET is set; until then sign-in relies on its rate limits.
+const RECAPTCHA_SITE_KEY: string = String((import.meta as any).env?.VITE_RECAPTCHA_SITE_KEY || "").trim();
+
+let recaptchaScript: Promise<void> | null = null;
+/** Loads Google's reCAPTCHA script once, on demand (never when no key is set). */
+function loadRecaptcha(): Promise<void> {
+  if (window.grecaptcha?.render) return Promise.resolve();
+  recaptchaScript ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://www.google.com/recaptcha/api.js?render=explicit";
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => { recaptchaScript = null; reject(new Error("reCAPTCHA failed to load")); };
+    document.head.appendChild(script);
+  });
+  return recaptchaScript;
+}
+
 interface AuthScreenProps {
   onSuccess: (user: any, token: string) => void;
   t: any;
@@ -71,18 +94,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, t, notice = "
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (window.grecaptcha && document.querySelector('.g-recaptcha')) {
+    if (!RECAPTCHA_SITE_KEY) return;
+    let cancelled = false;
+    loadRecaptcha()
+      .then(() => window.grecaptcha.ready(() => {
+        const el = document.querySelector('.g-recaptcha');
+        if (cancelled || !el || el.hasChildNodes()) return;
         try {
-          window.grecaptcha.render(document.querySelector('.g-recaptcha'), {
-            sitekey: (import.meta as any).env.VITE_RECAPTCHA_SITE_KEY || "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"
-          });
-        } catch (e) {
-          // Already rendered or other error
+          window.grecaptcha.render(el, { sitekey: RECAPTCHA_SITE_KEY });
+        } catch {
+          // Already rendered
         }
-      }
-    }, 1000);
-    return () => clearTimeout(timer);
+      }))
+      .catch(() => {
+        // Script blocked or offline: the server still decides whether a token is required.
+      });
+    return () => { cancelled = true; };
   }, [isLogin, isForgotPassword, otpStep]);
 
   // OTP resend countdown
@@ -198,8 +225,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, t, notice = "
     setMessage("");
     setLoading(true);
     try {
-      const captchaToken = window.grecaptcha?.getResponse();
-      if (!captchaToken && (isLogin || (!isLogin && !isForgotPassword))) {
+      const captchaToken = RECAPTCHA_SITE_KEY ? window.grecaptcha?.getResponse?.() : undefined;
+      if (RECAPTCHA_SITE_KEY && !captchaToken && (isLogin || (!isLogin && !isForgotPassword))) {
         setError("يرجى إكمال اختبار التحقق (reCAPTCHA)");
         setLoading(false);
         return;
@@ -677,12 +704,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, t, notice = "
         {error && <p className="text-red-500 text-xs font-bold px-2">{error}</p>}
         {message && <p className="text-emerald-500 text-xs font-bold px-2">{message}</p>}
 
-        {!isForgotPassword && (
+        {!isForgotPassword && RECAPTCHA_SITE_KEY && (
           <div className="flex justify-center py-2">
-            <div
-              className="g-recaptcha"
-              data-sitekey={(import.meta as any).env.VITE_RECAPTCHA_SITE_KEY || "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"}
-            ></div>
+            <div className="g-recaptcha"></div>
           </div>
         )}
 

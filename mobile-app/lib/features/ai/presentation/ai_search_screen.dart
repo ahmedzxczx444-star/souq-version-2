@@ -1,5 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -167,6 +168,8 @@ class _AiSearchScreenState extends ConsumerState<AiSearchScreen> {
                         controller: _input,
                         enabled: !_busy,
                         textInputAction: TextInputAction.send,
+                        // The server accepts at most 500 characters per message.
+                        inputFormatters: [LengthLimitingTextInputFormatter(500)],
                         onSubmitted: (_) => _send(),
                         decoration: InputDecoration(hintText: strings.smartAiHint),
                       ),

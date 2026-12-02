@@ -5,6 +5,7 @@
 import crypto from "crypto";
 import path from "path";
 import validator from "validator";
+import { parseBackupKey } from "./services/backupArchive";
 
 export class ConfigError extends Error {
   constructor(public readonly problems: string[]) {
@@ -27,6 +28,8 @@ export interface AppConfig {
   corsOrigins: string[];
   /** Express "trust proxy" setting (needed behind Railway/Render/Fly so rate limits see real IPs). */
   trustProxy: number | boolean;
+  /** The header that holds the visitor's address (services/clientAddress.ts). Only set where the platform controls it. */
+  clientIpHeader?: string;
   authRateLimitMax: number;
   /** Daily automatic backups next to the database. On in production unless AUTO_BACKUPS=false. */
   autoBackups: boolean;
@@ -34,6 +37,10 @@ export interface AppConfig {
   backupDelayMs: number;
   /** Where operational alerts are emailed. No address, no emails (the log still has them). */
   alertEmail?: string;
+  /** Encrypted backups in Cloudflare R2: off unless all five settings are valid. */
+  r2?: { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string; encryptionKey: Buffer };
+  /** Some R2 settings are there, but they are not complete or not valid. */
+  r2Misconfigured: boolean;
   /** Optional settings that were ignored because they are not valid. The server logs them and starts. */
   warnings: string[];
   seedDemoData: boolean;
@@ -190,9 +197,42 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   const autoBackups = rawBackups ? isTrue(rawBackups) : isProduction;
   // Alerts are optional: a mistyped address must never stop the site from starting.
   const warnings: string[] = [];
+  const rawIpHeader = (env.CLIENT_IP_HEADER || "").trim().toLowerCase();
+  if (rawIpHeader && !["x-real-ip", "none"].includes(rawIpHeader)) {
+    warnings.push("CLIENT_IP_HEADER must be x-real-ip or none, so it was ignored.");
+  }
+  const clientIpHeader = rawIpHeader === "x-real-ip" || (onRailway && rawIpHeader !== "none") ? "x-real-ip" : undefined;
   const rawAlertEmail = (env.ALERT_EMAIL || "").trim();
   const alertEmail = validator.isEmail(rawAlertEmail) ? rawAlertEmail : undefined;
   if (rawAlertEmail && !alertEmail) warnings.push("ALERT_EMAIL is not one valid email address, so no alert emails will be sent.");
+
+  // Like alerts, off-site backups can never stop the site from starting. A
+  // mistake in their settings is logged and shown in /api/health instead.
+  const r2Names = ["R2_ACCOUNT_ID", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "BACKUP_ENCRYPTION_KEY"] as const;
+  const r2Value = (name: string) => (env[name] || "").trim();
+  const r2Bad: string[] = r2Names.filter((name) => !r2Value(name));
+  let r2: AppConfig["r2"];
+  let r2Misconfigured = false;
+  if (r2Bad.length < r2Names.length) {
+    const encryptionKey = parseBackupKey(r2Value("BACKUP_ENCRYPTION_KEY"));
+    if (r2Value("R2_ACCOUNT_ID") && !/^[0-9a-f]{32}$/.test(r2Value("R2_ACCOUNT_ID"))) r2Bad.push("R2_ACCOUNT_ID");
+    if (r2Value("R2_BUCKET") && !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(r2Value("R2_BUCKET"))) r2Bad.push("R2_BUCKET");
+    if (r2Value("BACKUP_ENCRYPTION_KEY") && !encryptionKey) r2Bad.push("BACKUP_ENCRYPTION_KEY");
+    // Only for tests, which use a storage server on this computer.
+    const testEndpoint = isTest ? r2Value("R2_TEST_ENDPOINT") : "";
+    if (r2Bad.length === 0 && encryptionKey) {
+      r2 = {
+        endpoint: testEndpoint || `https://${r2Value("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com`,
+        bucket: r2Value("R2_BUCKET"),
+        accessKeyId: r2Value("R2_ACCESS_KEY_ID"),
+        secretAccessKey: r2Value("R2_SECRET_ACCESS_KEY"),
+        encryptionKey,
+      };
+    } else {
+      r2Misconfigured = true;
+      warnings.push(`Off-site backups are OFF: check ${r2Bad.join(", ")}.`);
+    }
+  }
 
   if (problems.length > 0) throw new ConfigError(problems);
 
@@ -206,10 +246,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     uploadsDir,
     corsOrigins,
     trustProxy,
+    clientIpHeader,
     authRateLimitMax,
     autoBackups,
     backupDelayMs: isTest ? 500 : 60_000,
     alertEmail,
+    r2,
+    r2Misconfigured,
     warnings,
     seedDemoData,
     seedDemoDataConfigured: (env.SEED_DEMO_DATA || "").trim() !== "",

@@ -210,6 +210,8 @@ export interface BackupSchedule {
   lastBackupAt: () => Date | null;
   /** Makes a backup if one is due. Never throws. */
   runIfDue: (now?: Date) => Promise<"created" | "not-due" | "running" | "failed">;
+  /** The newest finished backup that `isCurrent` accepts, or a new one. Throws if that fails. */
+  current: (isCurrent: (createdAt: Date) => boolean, now?: Date) => Promise<{ folder: string; stamp: string }>;
 }
 
 /** Decides when backups are due. The newest backup on disk counts, so restarts and deploys do not matter. */
@@ -220,8 +222,26 @@ export function createBackupSchedule(
 ): BackupSchedule {
   let running = false;
   const lastBackupAt = () => listBackups(paths.backupRoot)[0]?.createdAt ?? null;
+  const logCreated = (name: string, manifest: BackupManifest, removed: string[]) =>
+    console.log(
+      `[backup] ${name}: database ${manifest.database.bytes} bytes, integrity ok, ${manifest.uploads.files} uploaded file(s)` +
+        (removed.length ? `; removed ${removed.length} expired backup(s)` : "")
+    );
   return {
     lastBackupAt,
+    async current(isCurrent, now = new Date()) {
+      if (running) throw new Error("another backup is running");
+      const newest = listBackups(paths.backupRoot)[0];
+      if (newest && isCurrent(newest.createdAt)) return { folder: path.join(paths.backupRoot, newest.name), stamp: newest.name };
+      running = true;
+      try {
+        const { name, manifest } = await createBackup(db, paths, now);
+        logCreated(name, manifest, pruneBackups(paths.backupRoot));
+        return { folder: path.join(paths.backupRoot, name), stamp: name };
+      } finally {
+        running = false;
+      }
+    },
     async runIfDue(now = new Date()) {
       if (running) return "running";
       running = true;
@@ -229,11 +249,7 @@ export function createBackupSchedule(
         const last = lastBackupAt();
         if (last && now.getTime() - last.getTime() < BACKUP_EVERY_MS) return "not-due";
         const { name, manifest } = await createBackup(db, paths, now);
-        const removed = pruneBackups(paths.backupRoot);
-        console.log(
-          `[backup] ${name}: database ${manifest.database.bytes} bytes, integrity ok, ${manifest.uploads.files} uploaded file(s)` +
-            (removed.length ? `; removed ${removed.length} expired backup(s)` : "")
-        );
+        logCreated(name, manifest, pruneBackups(paths.backupRoot));
         return "created";
       } catch (e) {
         const reason = e instanceof Error ? e.message : String(e);

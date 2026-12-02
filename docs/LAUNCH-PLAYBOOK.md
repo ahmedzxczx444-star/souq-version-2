@@ -12,16 +12,18 @@ Operations, recovery and monitoring details are in
 
 ## 0. Order
 
+Phase 2 is live (`8d049d2`). What is left before launch, in order:
+
 | # | Step | Where |
 | --- | --- | --- |
-| 1 | Make and verify a fresh backup, then deploy Phase 2 (needs the owner's approval) | Runbook §1 |
-| 2 | Check the first automatic backup, then set up the off-site copy | §1 below |
-| 3 | Set the Railway builder and health check timeout | §2 |
-| 4 | Set up alerts and test them | §3 |
-| 5 | Set up email and send a real test email | §4 |
-| 6 | Create an administrator with an address you control | §5 |
-| 7 | Approve the legal texts, and decide on the items in §6 | §6 |
-| 8 | Phase 3: Android release | §8 to §10 |
+| 1 | Approve and deploy the release-readiness update. Then check that limits are counted per visitor | Runbook §8 |
+| 2 | Set up the encrypted R2 backups, and prove that one restores | Runbook §1.5 |
+| 3 | Set up Brevo and the domain, and receive a code in a real inbox | §4 below |
+| 4 | Decide what happens to the demo dealers and cars, before any public launch | §6 |
+| 5 | Change the administrator's address | Runbook §5 |
+| 6 | Set `ALERT_EMAIL`, send a test alert, and add an uptime service | §3 |
+| 7 | Make the GitHub repository private, and approve the privacy wording | §6 |
+| 8 | Android: closed testing first, then the public release | §8 to §10 |
 
 ## 1. Backups
 
@@ -86,6 +88,7 @@ it cannot be used.** Deploy Phase 2 first, then follow runbook §5. The existing
 
 | Decision | Why it matters |
 | --- | --- |
+| **The demo dealers and cars (before any public launch)** | All 4 public dealers and 10 cars are the project's demo data, with stock photos, ratings without reviews, and phone numbers that could belong to real people. Nothing is changed without the owner's decision |
 | The splash screen, and a larger file for the app icon | The splash still shows the white car on green. Keeping it is recommended until the owner chooses another design (options are in `ASUAQ_CARS_LOGO_CORRECTION_REPORT.pdf`). The circular logo (1 December) is **only** the Android app icon. An original SVG or PDF, or a transparent PNG at least 2,048 px wide, would be a better source |
 | Legal texts: operator details, and how long backups keep data | The published privacy policy does not mention backups. Deleted data can remain in automatic backups for about five weeks |
 | Keep the repository public or make it private | Anyone can read the code, documents and full history. Before changing it, read runbook §8 |

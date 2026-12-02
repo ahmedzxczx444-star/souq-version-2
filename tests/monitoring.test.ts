@@ -50,7 +50,7 @@ describe("health", () => {
     const { monitoring } = setup();
     assert.deepEqual(monitoring.health(T0 + 90_000), {
       httpStatus: 200,
-      body: { status: "ok", uptime: 90, checks: { database: "ok", storage: "ok", backup: "ok", email: "ok" } },
+      body: { status: "ok", uptime: 90, checks: { database: "ok", storage: "ok", backup: "ok", offsite: "off", email: "ok" } },
     });
   });
 
@@ -84,6 +84,28 @@ describe("health", () => {
     const { monitoring } = setup({ lastBackupAt: () => { throw new Error("EIO"); } });
     const report = monitoring.health(T0);
     assert.deepEqual([report.httpStatus, report.body.status], [200, "degraded"]);
+  });
+});
+
+describe("off-site backups and database alerts", () => {
+  test("a late or misconfigured off-site backup is reported without taking the site down", () => {
+    for (const [state, status] of [["ok", "ok"], ["pending", "ok"], ["late", "degraded"], ["misconfigured", "degraded"]] as const) {
+      const { monitoring } = setup({ offsiteState: () => state });
+      const health = monitoring.health(T0 + HOUR);
+      assert.deepEqual([health.httpStatus, health.body.status, health.body.checks?.offsite], [200, status, state]);
+    }
+  });
+
+  test("an unusable database raises one alert, however often health is checked", async () => {
+    const { monitoring, emails } = setup({
+      checkDatabase: () => {
+        throw new Error("disk I/O error");
+      },
+    });
+    for (let i = 0; i < 20; i++) assert.equal(monitoring.health(T0 + i * 1000).httpStatus, 503);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(emails.length, 1);
+    assert.match(emails[0].subject, /database cannot be read/);
   });
 });
 

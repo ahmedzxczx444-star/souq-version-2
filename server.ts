@@ -19,7 +19,10 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { searchCars, searchCarsByFilters, SearchParsed, BRAND_COUNTRY_MAP } from "./searchEngine";
 import { initOtpService, sendOtp, verifyOtp, clearExpiredOtps } from "./services/otpService";
 import { automaticBackupRoot, createBackupSchedule } from "./services/backup";
+import { useClientAddress } from "./services/clientAddress";
 import { createMonitoring } from "./services/monitoring";
+import { createObjectStore } from "./services/objectStore";
+import { backupDay, createR2Schedule } from "./services/r2Backup";
 import { sendAlertEmail } from "./services/emailService";
 import { isValidEgyptE164 } from "./phoneUtils";
 import { createDealerCategoryRouter } from "./routes/dealerCategory";
@@ -573,6 +576,15 @@ const backups = createBackupSchedule(
   { databasePath: config.databasePath, uploadsDir: config.uploadsDir, backupRoot: automaticBackupRoot(config.databasePath) },
   (reason) => void monitoring.alert("backup", reason)
 );
+// Encrypted copies outside Railway (services/r2Backup.ts), once R2 is set up.
+const r2Backups = config.r2 && createR2Schedule({
+  store: createObjectStore(config.r2),
+  encryptionKey: config.r2.encryptionKey,
+  workDir: path.join(automaticBackupRoot(config.databasePath), "..", ".r2-check"),
+  // Retries on the same day use the same local backup, so they never push out older ones.
+  makeBackup: (now) => backups.current((createdAt) => backupDay(createdAt) === backupDay(now), now),
+  onFailure: (reason) => void monitoring.alert("offsite", reason),
+});
 const alertEmail = config.alertEmail;
 const monitoring = createMonitoring({
   checkDatabase: () => db.prepare("SELECT 1").get(),
@@ -580,6 +592,7 @@ const monitoring = createMonitoring({
   // Uploads pause at the minimum; this warns well before that.
   lowStorageBytes: mediaLimits.minFreeBytes * 2,
   lastBackupAt: config.autoBackups ? backups.lastBackupAt : undefined,
+  offsiteState: r2Backups ? r2Backups.state : config.r2Misconfigured ? () => "misconfigured" : undefined,
   sendAlertEmail: alertEmail ? (subject, text) => sendAlertEmail(alertEmail, subject, text) : undefined,
 });
 const runHourlyChecks = async () => {
@@ -589,6 +602,7 @@ const runHourlyChecks = async () => {
     console.error("[monitoring] storage check failed:", e);
   }
   if (config.autoBackups) await backups.runIfDue();
+  if (r2Backups) await r2Backups.runIfDue();
 };
 // The first run waits a little so it never slows down a start.
 setTimeout(runHourlyChecks, config.backupDelayMs).unref();
@@ -688,6 +702,7 @@ async function startServer() {
   // Behind a platform proxy the client IP is in X-Forwarded-For; without this
   // every visitor would share one rate-limit bucket.
   app.set("trust proxy", config.trustProxy);
+  useClientAddress(app, config.clientIpHeader);
   // Query strings here are flat (?q=, ?type=, ?status=). Node's own parser
   // handles them and keeps the qs version Express 4 pins (with open advisories)
   // off the request path.
@@ -937,6 +952,51 @@ async function startServer() {
     standardHeaders: true,
     legacyHeaders: false,
   });
+
+  // AI search: every request may call Gemini (paid), so it is limited per IP:
+  // per minute, per hour, and at most a couple of requests in flight at once.
+  // The limits can be lowered or raised with AI_RATE_LIMIT_PER_MINUTE and
+  // AI_RATE_LIMIT_PER_HOUR; messages are capped at AI_MAX_MESSAGE_CHARS.
+  const envInt = (name: string, fallback: number) => {
+    const n = Number((process.env[name] || "").trim());
+    return Number.isInteger(n) && n > 0 ? n : fallback;
+  };
+  const AI_MAX_MESSAGE_CHARS = 500;
+  const aiTooMany = { error: "طلبات كثيرة، حاول مرة أخرى بعد قليل" };
+  const aiPerMinute = rateLimit({ windowMs: 60 * 1000, max: envInt("AI_RATE_LIMIT_PER_MINUTE", 10), message: aiTooMany, standardHeaders: true, legacyHeaders: false });
+  const aiPerHour = rateLimit({ windowMs: 60 * 60 * 1000, max: envInt("AI_RATE_LIMIT_PER_HOUR", 60), message: aiTooMany, standardHeaders: true, legacyHeaders: false });
+  const aiInFlight = new Map<string, number>();
+  const aiConcurrency = (req: any, res: any, next: any) => {
+    const key = String(req.ip);
+    const running = aiInFlight.get(key) || 0;
+    if (running >= 2) return res.status(429).json(aiTooMany);
+    aiInFlight.set(key, running + 1);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const left = (aiInFlight.get(key) || 1) - 1;
+      if (left <= 0) aiInFlight.delete(key); else aiInFlight.set(key, left);
+    };
+    res.on("finish", release);
+    res.on("close", release);
+    next();
+  };
+  /** The trimmed message, or sends a 400 and returns null (empty, not text, or too long). */
+  const aiMessage = (req: any, res: any): string | null => {
+    const raw = req.body?.message;
+    const message = typeof raw === "string" ? raw.trim() : "";
+    if (!message) {
+      res.status(400).json({ error: "الرسالة مطلوبة" });
+      return null;
+    }
+    if (message.length > AI_MAX_MESSAGE_CHARS) {
+      res.status(400).json({ error: `الرسالة طويلة جدًا (الحد الأقصى ${AI_MAX_MESSAGE_CHARS} حرف)` });
+      return null;
+    }
+    return message;
+  };
+  const aiGuards = [aiPerMinute, aiPerHour, aiConcurrency];
 
   // reCAPTCHA verification helper
   const verifyRecaptcha = async (token: string) => {
@@ -1387,10 +1447,11 @@ async function startServer() {
     }
   }
 
-  app.post("/api/ai-search/chat", async (req, res) => {
-    console.log("[AI] endpoint called. message:", req.body?.message, "| Gemini key exists:", !!genAI);
-    const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
-    if (!message) return res.status(400).json({ error: "الرسالة مطلوبة" });
+  app.post("/api/ai-search/chat", ...aiGuards, async (req: any, res: any) => {
+    const message = aiMessage(req, res);
+    if (message === null) return;
+    // The message itself is not logged (it is user content); its length is enough to debug.
+    console.log("[AI] search request, message length:", message.length, "| Gemini key exists:", !!genAI);
 
     const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
     const history = rawHistory
@@ -1520,9 +1581,9 @@ async function startServer() {
   };
 
   if (PARTS_MARKETPLACE_ENABLED) {
-    app.post("/api/smart-search/chat", async (req, res) => {
-      const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
-      if (!message) return res.status(400).json({ error: "الرسالة مطلوبة" });
+    app.post("/api/smart-search/chat", ...aiGuards, async (req: any, res: any) => {
+      const message = aiMessage(req, res);
+      if (message === null) return;
 
       const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
       const history = rawHistory
@@ -2628,6 +2689,7 @@ async function startServer() {
       db.prepare("DELETE FROM dealer_follows WHERE user_id = ? AND dealer_id = ?").run(userId, dealerId);
       res.json({ followed: false });
     } else {
+      if (!db.prepare("SELECT 1 FROM dealers WHERE id = ?").get(dealerId)) return res.status(404).json({ error: "Dealer not found" });
       db.prepare("INSERT INTO dealer_follows (user_id, dealer_id) VALUES (?, ?)").run(userId, dealerId);
       
       // Notify dealer
@@ -2984,6 +3046,7 @@ async function startServer() {
       db.prepare("UPDATE reels SET likes = MAX(0, likes - 1) WHERE id = ?").run(reelId);
       res.json({ success: true, liked: false });
     } else {
+      if (!db.prepare("SELECT 1 FROM reels WHERE id = ?").get(reelId)) return res.status(404).json({ error: "Reel not found" });
       db.prepare("INSERT INTO reel_likes (user_id, reel_id) VALUES (?, ?)").run(userId, reelId);
       db.prepare("UPDATE reels SET likes = likes + 1 WHERE id = ?").run(reelId);
       res.json({ success: true, liked: true });

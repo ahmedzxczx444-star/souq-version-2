@@ -191,6 +191,7 @@ export const SmartAIScreen: React.FC<SmartAIScreenProps> = ({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            maxLength={500}
             onKeyPress={(e) => e.key === "Enter" && handleSend()}
             placeholder="اسأل عن أي سيارة أو ميزانية..."
             className="flex-1 bg-white/10 border border-white/10 rounded-2xl py-4 px-6 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/50 placeholder:text-gray-500"

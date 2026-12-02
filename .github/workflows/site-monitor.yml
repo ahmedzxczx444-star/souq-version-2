@@ -10,7 +10,7 @@ name: Site monitor
 
 on:
   schedule:
-    - cron: "7,22,37,52 * * * *" # is the site up?
+    - cron: "7,37 * * * *" # is the site up? (a private repository has 2,000 free minutes a month)
     - cron: "15 6 * * *" # daily: backups, storage, email and certificate too
   workflow_dispatch:
     inputs:

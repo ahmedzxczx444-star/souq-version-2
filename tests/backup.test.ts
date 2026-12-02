@@ -220,7 +220,7 @@ test("the running server makes its own first backup and reports it in /api/healt
     const health = await api(server, "GET", "/api/health");
     assert.equal(health.status, 200);
     assert.equal(health.json.status, "ok");
-    assert.deepEqual(health.json.checks, { database: "ok", storage: "ok", backup: "ok", email: "ok" });
+    assert.deepEqual(health.json.checks, { database: "ok", storage: "ok", backup: "ok", offsite: "off", email: "ok" });
     // Backups are never reachable from the internet.
     for (const url of [`/uploads/../backups/auto/${backup.name}/automarket.db`, `/backups/auto/${backup.name}/manifest.json`]) {
       const res = await fetch(server.baseUrl + url.replace("..", "%2e%2e"));

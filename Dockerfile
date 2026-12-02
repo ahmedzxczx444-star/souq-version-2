@@ -14,6 +14,10 @@ RUN npm ci
 COPY . .
 
 # Website bundle served by the API process in production (dist/).
+# Optional reCAPTCHA site key for the website forms. Railway passes a service
+# variable with this name as a build argument; when it is empty the website
+# shows no captcha at all (see src/screens/AuthScreen.tsx).
+ARG VITE_RECAPTCHA_SITE_KEY=""
 RUN npm run build
 
 ENV NODE_ENV=production \

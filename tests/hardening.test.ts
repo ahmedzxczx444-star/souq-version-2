@@ -342,6 +342,13 @@ describe("F-07, F-14, F-16: small fixes", () => {
     assert.notEqual(status, 101);
   });
 
+  test("following a dealer or liking a reel that does not exist is a 404, not a server error", async () => {
+    const token = await tokenOf(createUser(server));
+    for (const url of ["/api/dealers/999999/follow", "/api/dealers/abc/follow", "/api/reels/999999/like", "/api/reels/abc/like"]) {
+      assert.equal((await api(server, "POST", url, { token })).status, 404, url);
+    }
+  });
+
   test("rating a dealer that does not exist is a 404; ratings are whole numbers 1-5", async () => {
     const token = await tokenOf(createUser(server));
     assert.equal((await api(server, "POST", "/api/dealers/999999/rate", { token, body: { rating: 5 } })).status, 404);
@@ -394,5 +401,31 @@ describe("O-01: 7-day sessions, renewed by the clients", () => {
     assert.equal((await api(server, "POST", "/api/auth/logout-all", { token: renewed.json.token })).status, 200);
     assert.equal((await api(server, "POST", "/api/auth/refresh", { token: renewed.json.token })).status, 401, "logout-all cannot be undone by renewing");
     assert.equal((await api(server, "POST", "/api/auth/refresh")).status, 401);
+  });
+});
+
+describe("A6: AI search is limited per IP and per message", () => {
+  test("valid requests work (rule-based fallback without Gemini); empty, non-text and over-long messages are refused; the 11th request in a minute gets 429", async () => {
+    const ok = await api(server, "POST", "/api/ai-search/chat", { body: { message: "Toyota", history: [] } });
+    assert.equal(ok.status, 200);
+    assert.ok(typeof ok.json.text === "string" || Array.isArray(ok.json.cars), "a search answer came back");
+
+    const smart = await api(server, "POST", "/api/smart-search/chat", { body: { message: "Kia", history: [] } });
+    assert.equal(smart.status, 200);
+
+    assert.equal((await api(server, "POST", "/api/ai-search/chat", { body: { message: "   " } })).status, 400);
+    assert.equal((await api(server, "POST", "/api/ai-search/chat", { body: { message: { a: 1 } } })).status, 400);
+    const long = await api(server, "POST", "/api/smart-search/chat", { body: { message: "x".repeat(501) } });
+    assert.equal(long.status, 400);
+    assert.match(long.json.error, /500/);
+    assert.equal((await api(server, "POST", "/api/ai-search/chat", { body: { message: "y".repeat(500) } })).status, 200, "exactly 500 characters is accepted");
+
+    // 6 requests so far in this minute (both endpoints share the limit of 10).
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++) statuses.push((await api(server, "POST", "/api/ai-search/chat", { body: { message: "BMW" } })).status);
+    assert.deepEqual(statuses, [200, 200, 200, 200, 429]);
+    const limited = await api(server, "POST", "/api/smart-search/chat", { body: { message: "BMW" } });
+    assert.equal(limited.status, 429);
+    assert.ok(limited.json.error);
   });
 });
